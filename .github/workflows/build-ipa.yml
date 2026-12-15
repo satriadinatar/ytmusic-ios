@@ -1,0 +1,66 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test-core:
+    name: Test YTMCore (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Swift
+        uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.0"
+
+      - name: Run YTMCore unit tests
+        working-directory: Packages/YTMCore
+        run: swift test
+
+  build-ipa:
+    name: Build Unsigned IPA (macOS)
+    needs: test-core
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: App
+        run: xcodegen generate
+
+      - name: Archive unsigned iOS app
+        working-directory: App
+        run: |
+          xcodebuild \
+            -project YTMiOS.xcodeproj \
+            -scheme YTMiOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath "$PWD/build/YTMiOS.xcarchive" \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package IPA for SideStore
+        working-directory: App
+        run: |
+          mkdir -p build/Payload
+          cp -R build/YTMiOS.xcarchive/Products/Applications/YTMiOS.app build/Payload/
+          cd build
+          zip -r YTMiOS.ipa Payload
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YTMiOS-unsigned-ipa
+          path: App/build/YTMiOS.ipa
+          retention-days: 14

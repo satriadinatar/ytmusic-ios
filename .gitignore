@@ -1,0 +1,27 @@
+# macOS / Xcode
+.DS_Store
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+DerivedData/
+build/
+*.ipa
+*.xcarchive
+*.dSYM.zip
+*.dSYM
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Packages/YTMCore/.build/
+Packages/YTMCore/.swiftpm/
+
+# xtool
+.xtool/
+xtool.yml.local
+
+# Secrets / local config
+*.p12
+*.mobileprovision
+.env
+.env.*
