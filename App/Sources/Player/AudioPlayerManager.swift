@@ -47,7 +47,8 @@ final class AudioPlayerManager {
 
     private var queueController = QueueController()
     private var activeStream: ResolvedAudioStream?
-    private var didAttemptHLSFallback = false
+    private var expectedTrackDuration: Double = 0
+    private var didAttemptStreamFallback = false
     private var currentArtwork: MPMediaItemArtwork?
 
     private(set) var isPlaying = false
@@ -324,9 +325,10 @@ final class AudioPlayerManager {
         errorMessage = nil
         isLoadingStream = true
         currentTime = 0
+        expectedTrackDuration = track.durationSeconds
         duration = track.durationSeconds
         activeStream = nil
-        didAttemptHLSFallback = false
+        didAttemptStreamFallback = false
         currentArtwork = nil
         prefetchedForTrackId = nil
 
@@ -350,11 +352,7 @@ final class AudioPlayerManager {
         // 2. Use fresh prefetched stream immediately when available
         if let cached = prefetchedStreams[track.id],
            Date().timeIntervalSince(cached.fetchedAt) < 20 * 60 {
-            activeStream = cached.stream
-            if cached.stream.durationSeconds > 0 {
-                duration = cached.stream.durationSeconds
-            }
-            startPlayback(url: cached.stream.primaryURL, userAgent: cached.stream.userAgent)
+            playResolvedStream(cached.stream)
             return
         }
 
@@ -364,12 +362,8 @@ final class AudioPlayerManager {
                 let stream = try await self.api.resolveAudioStream(videoId: track.id)
                 guard !Task.isCancelled else { return }
 
-                self.activeStream = stream
                 self.prefetchedStreams[track.id] = CachedStream(stream: stream, fetchedAt: Date())
-                if stream.durationSeconds > 0 {
-                    self.duration = stream.durationSeconds
-                }
-                self.startPlayback(url: stream.primaryURL, userAgent: stream.userAgent)
+                self.playResolvedStream(stream)
             } catch is CancellationError {
                 return
             } catch {
@@ -409,6 +403,18 @@ final class AudioPlayerManager {
         }
     }
 
+    /// Prefers audio-only HLS (`itag 234`) on iOS AVPlayer to avoid YouTube's fMP4 `itag 140` 2x duration bug,
+    /// falling back to `primaryURL` if HLS is unavailable or fails.
+    private func playResolvedStream(_ stream: ResolvedAudioStream) {
+        activeStream = stream
+        if stream.durationSeconds > 0 {
+            expectedTrackDuration = stream.durationSeconds
+            duration = stream.durationSeconds
+        }
+        let playbackURL = stream.hlsFallbackURL ?? stream.primaryURL
+        startPlayback(url: playbackURL, userAgent: stream.userAgent)
+    }
+
     private func startPlayback(url: URL, userAgent: String) {
         let headers = ["User-Agent": userAgent]
         let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
@@ -422,7 +428,13 @@ final class AudioPlayerManager {
                     self.isLoadingStream = false
                     let itemSeconds = observedItem.duration.seconds
                     if itemSeconds.isFinite && itemSeconds > 0 {
-                        self.duration = itemSeconds
+                        // Guard against iOS AVPlayer reporting 2x duration on YouTube fragmented MP4 (itag 140)
+                        if self.expectedTrackDuration <= 0 || abs(itemSeconds - self.expectedTrackDuration) <= max(self.expectedTrackDuration * 0.15, 10) {
+                            self.duration = itemSeconds
+                        } else {
+                            Self.logger.notice("Ignoring anomalous AVPlayerItem duration \(itemSeconds, privacy: .public)s (expected \(self.expectedTrackDuration, privacy: .public)s)")
+                            self.duration = self.expectedTrackDuration
+                        }
                     }
                     if self.isPlaying && self.player.rate == 0 {
                         self.player.play()
@@ -446,12 +458,14 @@ final class AudioPlayerManager {
     }
 
     private func handlePlaybackFailure(error: Error?) {
-        if !didAttemptHLSFallback,
-           let stream = activeStream,
-           let hlsURL = stream.hlsFallbackURL {
-            didAttemptHLSFallback = true
-            startPlayback(url: hlsURL, userAgent: stream.userAgent)
-            return
+        if !didAttemptStreamFallback, let stream = activeStream {
+            didAttemptStreamFallback = true
+            // If HLS failed, fall back to progressive AAC primaryURL; if primaryURL failed, fall back to HLS
+            let alternateURL = (stream.hlsFallbackURL != nil) ? stream.primaryURL : nil
+            if let alternateURL {
+                startPlayback(url: alternateURL, userAgent: stream.userAgent)
+                return
+            }
         }
 
         isLoadingStream = false
@@ -595,12 +609,11 @@ final class AudioPlayerManager {
                     self.currentTime = time.seconds
                     self.prefetchUpcomingIfNeeded()
 
-                    // Safety net: some progressive AAC streams reach end without posting DidPlayToEndTime
+                    // Safety net: advance cleanly at the real song end even if fMP4 container reports 2x duration
                     if self.isPlaying,
                        !self.isLoadingStream,
                        self.duration > 5,
-                       time.seconds >= self.duration - 0.25,
-                       self.player.timeControlStatus == .paused,
+                       time.seconds >= self.duration - 0.15,
                        let item = self.player.currentItem {
                         self.handleTrackDidFinish(finishedItem: item)
                     }
