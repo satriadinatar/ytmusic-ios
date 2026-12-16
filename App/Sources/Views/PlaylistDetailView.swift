@@ -162,6 +162,7 @@ struct PlaylistDetailView: View {
                     }
                 }
                 .listStyle(.plain)
+                .safeAreaPadding(.bottom, player.currentTrack == nil ? 0 : 76)
             }
         }
         .navigationTitle(source.title)

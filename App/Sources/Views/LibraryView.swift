@@ -114,6 +114,7 @@ struct LibraryView: View {
                         }
                     }
                     .listStyle(.insetGrouped)
+                    .safeAreaPadding(.bottom, player.currentTrack == nil ? 0 : 76)
                     .refreshable {
                         await loadLibrary()
                     }

@@ -45,12 +45,13 @@ struct HomeView: View {
                         }
                         .padding(.vertical, 12)
                     }
+                    .safeAreaPadding(.bottom, player.currentTrack == nil ? 0 : 76)
                     .refreshable {
                         await loadHome()
                     }
                 }
             }
-            .navigationTitle("Home")
+            .navigationTitle("SatMusic")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     if auth.isSignedIn {
@@ -200,7 +201,12 @@ struct HomeView: View {
                 }
             }
             .frame(width: 144, height: 144)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75)
+            }
+            .shadow(color: .black.opacity(0.28), radius: 8, y: 4)
 
             Text(card.title)
                 .font(.subheadline.weight(.semibold))

@@ -145,6 +145,7 @@ private struct SearchTabView: View {
                         }
                     }
                     .listStyle(.plain)
+                    .safeAreaPadding(.bottom, player.currentTrack == nil ? 0 : 76)
                 }
             }
             .navigationTitle("Search")

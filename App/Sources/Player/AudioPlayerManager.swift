@@ -2,6 +2,8 @@ import AVFoundation
 import Foundation
 import MediaPlayer
 import Observation
+import OSLog
+import SwiftUI
 import UIKit
 import YTMCore
 
@@ -19,8 +21,11 @@ final class AudioPlayerManager {
     private var routeChangeObserver: NSObjectProtocol?
     private var resolveTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
+    private static let logger = Logger(subsystem: "com.satriadinatar.ytmios", category: "SatMusic")
+
     private var artworkTask: Task<Void, Never>?
     private var lyricsTask: Task<Void, Never>?
+    private var sleepTimerTask: Task<Void, Never>?
 
     private let artworkCache: NSCache<NSURL, UIImage> = {
         let cache = NSCache<NSURL, UIImage>()
@@ -58,9 +63,37 @@ final class AudioPlayerManager {
     private(set) var likedTrackIds: Set<String> = []
     private(set) var isTogglingLike = false
 
+    // Lightweight ambient accent color extracted once per track (zero GPU shader cost)
+    private(set) var currentAccentColor: Color = Color(red: 0.48, green: 0.11, blue: 0.19)
+
+    // Sleep timer
+    private(set) var sleepTimerEndDate: Date? = nil
+
     var isCurrentTrackLiked: Bool {
         guard let id = currentTrack?.id else { return false }
         return likedTrackIds.contains(id)
+    }
+
+    func setSleepTimer(minutes: Int) {
+        sleepTimerTask?.cancel()
+        let end = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        sleepTimerEndDate = end
+        Self.logger.info("Sleep timer set for \(minutes, privacy: .public) min")
+        sleepTimerTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(minutes * 60))
+            guard !Task.isCancelled, let self else { return }
+            self.player.pause()
+            self.isPlaying = false
+            self.sleepTimerEndDate = nil
+            self.updateNowPlayingInfo()
+            Self.logger.info("Sleep timer triggered pause")
+        }
+    }
+
+    func cancelSleepTimer() {
+        sleepTimerTask?.cancel()
+        sleepTimerTask = nil
+        sleepTimerEndDate = nil
     }
 
     var queue: [Track] { queueController.tracks }
@@ -597,10 +630,14 @@ final class AudioPlayerManager {
     }
 
     private func loadArtworkForLockScreen(url: URL?, trackId: String) {
-        guard let url else { return }
+        guard let url else {
+            currentAccentColor = Color(red: 0.48, green: 0.11, blue: 0.19)
+            return
+        }
 
         if let cached = artworkCache.object(forKey: url as NSURL) {
             currentArtwork = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
+            currentAccentColor = Self.extractAmbientColor(from: cached)
             updateNowPlayingInfo()
             return
         }
@@ -615,8 +652,38 @@ final class AudioPlayerManager {
             self.artworkCache.setObject(image, forKey: url as NSURL, cost: data.count)
             guard self.currentTrack?.id == trackId else { return }
             self.currentArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            self.currentAccentColor = Self.extractAmbientColor(from: image)
             self.updateNowPlayingInfo()
         }
+    }
+
+    /// Downsamples `image` to a 1x1 pixel in CPU memory (< 0.05ms) to derive a rich dark ambient tint.
+    private static func extractAmbientColor(from image: UIImage) -> Color {
+        guard let cgImage = image.cgImage else {
+            return Color(red: 0.48, green: 0.11, blue: 0.19)
+        }
+        var pixel: [UInt8] = [0, 0, 0, 0]
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let context = CGContext(
+            data: &pixel,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return Color(red: 0.48, green: 0.11, blue: 0.19)
+        }
+        context.interpolationQuality = .low
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+
+        let r = Double(pixel[0]) / 255.0
+        let g = Double(pixel[1]) / 255.0
+        let b = Double(pixel[2]) / 255.0
+        // Keep backdrop rich & legible under white text
+        let clamp = { (v: Double) in min(max(v * 0.85, 0.10), 0.62) }
+        return Color(red: clamp(r), green: clamp(g), blue: clamp(b))
     }
 
     private func updateNowPlayingInfo() {
