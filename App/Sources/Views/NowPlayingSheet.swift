@@ -137,7 +137,7 @@ struct NowPlayingSheet: View {
                             } label: {
                                 Image(systemName: "shuffle")
                                     .font(.body.weight(.semibold))
-                                    .foregroundStyle(player.isShuffled ? Color.red : Color.white.opacity(0.7))
+                                    .foregroundStyle(player.isShuffled ? Color.blue : Color.white.opacity(0.7))
                             }
 
                             Button {
@@ -182,7 +182,7 @@ struct NowPlayingSheet: View {
                             } label: {
                                 Image(systemName: repeatIcon)
                                     .font(.body.weight(.semibold))
-                                    .foregroundStyle(player.repeatMode == .off ? Color.white.opacity(0.7) : Color.red)
+                                    .foregroundStyle(player.repeatMode == .off ? Color.white.opacity(0.7) : Color.blue)
                             }
                         }
 
@@ -206,7 +206,7 @@ struct NowPlayingSheet: View {
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
                                     .background(
-                                        showLyrics ? Color.red.opacity(0.85) : Color.white.opacity(0.12),
+                                        showLyrics ? Color.blue.opacity(0.85) : Color.white.opacity(0.12),
                                         in: Capsule()
                                     )
                                     .foregroundStyle(.white)
@@ -229,7 +229,7 @@ struct NowPlayingSheet: View {
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
                                 .background(
-                                    player.isSmartShuffle ? Color.red.opacity(0.85) : Color.white.opacity(0.12),
+                                    player.isSmartShuffle ? Color.blue.opacity(0.85) : Color.white.opacity(0.12),
                                     in: Capsule()
                                 )
                                 .foregroundStyle(.white)
@@ -272,7 +272,7 @@ struct NowPlayingSheet: View {
                         }
                     } label: {
                         Image(systemName: player.sleepTimerEndDate != nil ? "moon.zzz.fill" : "moon.zzz")
-                            .foregroundStyle(player.sleepTimerEndDate != nil ? Color.red : Color.white.opacity(0.8))
+                            .foregroundStyle(player.sleepTimerEndDate != nil ? Color.blue : Color.white.opacity(0.8))
                     }
                     .accessibilityLabel("Sleep Timer")
                 }
@@ -300,7 +300,7 @@ struct NowPlayingSheet: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(item.title)
                                             .font(.body.weight(player.currentIndex == index ? .bold : .regular))
-                                            .foregroundStyle(player.currentIndex == index ? Color.red : Color.primary)
+                                            .foregroundStyle(player.currentIndex == index ? Color.blue : Color.primary)
                                             .lineLimit(1)
                                         Text(item.artist)
                                             .font(.caption)
@@ -310,7 +310,7 @@ struct NowPlayingSheet: View {
                                     Spacer()
                                     if player.currentIndex == index {
                                         Image(systemName: "waveform")
-                                            .foregroundStyle(.red)
+                                            .foregroundStyle(.blue)
                                     }
                                 }
                             }

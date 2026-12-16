@@ -37,7 +37,7 @@ struct ContentView: View {
                     }
                     .tag(Tab.library)
             }
-            .tint(.red)
+            .tint(.blue)
 
             if player.currentTrack != nil {
                 MiniPlayerBar {

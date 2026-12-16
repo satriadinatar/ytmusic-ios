@@ -51,7 +51,7 @@ struct HomeView: View {
                     }
                 }
             }
-            .navigationTitle("SatMusic")
+            .navigationTitle("JstMusic")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     if auth.isSignedIn {
@@ -65,14 +65,14 @@ struct HomeView: View {
                             }
                         } label: {
                             Image(systemName: "person.crop.circle.fill")
-                                .foregroundStyle(.red)
+                                .foregroundStyle(.blue)
                         }
                     } else {
                         Button("Sign In") {
                             onRequestSignIn()
                         }
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.blue)
                     }
                 }
             }
@@ -93,7 +93,7 @@ struct HomeView: View {
         HStack(spacing: 12) {
             Image(systemName: "person.badge.key.fill")
                 .font(.title2)
-                .foregroundStyle(.red)
+                .foregroundStyle(.blue)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("Personalize Your Home")
@@ -110,7 +110,7 @@ struct HomeView: View {
             }
             .font(.caption.weight(.semibold))
             .buttonStyle(.borderedProminent)
-            .tint(.red)
+            .tint(.blue)
         }
         .padding(12)
         .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))

@@ -83,7 +83,7 @@ struct MiniPlayerBar: View {
                         Rectangle()
                             .fill(Color.white.opacity(0.10))
                         Rectangle()
-                            .fill(Color.red)
+                            .fill(Color.blue)
                             .frame(width: geo.size.width * progress)
                     }
                 }

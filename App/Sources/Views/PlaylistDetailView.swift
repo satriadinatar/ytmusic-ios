@@ -30,7 +30,7 @@ struct TrackListRow: View {
                 HStack(spacing: 5) {
                     Text(track.title)
                         .font(.body.weight(isCurrent ? .semibold : .regular))
-                        .foregroundStyle(isCurrent ? Color.red : Color.primary)
+                        .foregroundStyle(isCurrent ? Color.blue : Color.primary)
                         .lineLimit(1)
                     if track.isExplicit {
                         Text("E")
@@ -51,7 +51,7 @@ struct TrackListRow: View {
 
             if isCurrent {
                 Image(systemName: "waveform")
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.blue)
             } else if track.durationSeconds > 0 {
                 Text(formatDuration(track.durationSeconds))
                     .font(.caption.monospacedDigit())
@@ -217,7 +217,7 @@ struct PlaylistDetailView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.red)
+                .tint(.blue)
 
                 Button {
                     if let first = tracks.first {

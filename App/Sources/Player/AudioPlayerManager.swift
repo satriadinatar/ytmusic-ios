@@ -21,7 +21,7 @@ final class AudioPlayerManager {
     private var routeChangeObserver: NSObjectProtocol?
     private var resolveTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
-    private static let logger = Logger(subsystem: "com.satriadinatar.ytmios", category: "SatMusic")
+    private static let logger = Logger(subsystem: "com.satriadinatar.ytmios", category: "JstMusic")
 
     private var artworkTask: Task<Void, Never>?
     private var lyricsTask: Task<Void, Never>?
@@ -64,7 +64,7 @@ final class AudioPlayerManager {
     private(set) var isTogglingLike = false
 
     // Lightweight ambient accent color extracted once per track (zero GPU shader cost)
-    private(set) var currentAccentColor: Color = Color(red: 0.48, green: 0.11, blue: 0.19)
+    private(set) var currentAccentColor: Color = Color(red: 0.10, green: 0.30, blue: 0.62)
 
     // Sleep timer
     private(set) var sleepTimerEndDate: Date? = nil
@@ -631,7 +631,7 @@ final class AudioPlayerManager {
 
     private func loadArtworkForLockScreen(url: URL?, trackId: String) {
         guard let url else {
-            currentAccentColor = Color(red: 0.48, green: 0.11, blue: 0.19)
+            currentAccentColor = Color(red: 0.10, green: 0.30, blue: 0.62)
             return
         }
 

@@ -157,7 +157,7 @@ struct LibraryView: View {
                     .padding(.horizontal, 8)
             }
             .buttonStyle(.borderedProminent)
-            .tint(.red)
+            .tint(.blue)
         }
     }
 
