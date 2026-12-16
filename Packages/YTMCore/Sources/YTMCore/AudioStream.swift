@@ -42,6 +42,7 @@ public enum InnerTubeError: Error, LocalizedError, Equatable, Sendable {
     case unplayable(status: String, reason: String)
     case noPlayableStream
     case invalidResponse
+    case authenticationRequired
 
     public var errorDescription: String? {
         switch self {
@@ -55,6 +56,8 @@ public enum InnerTubeError: Error, LocalizedError, Equatable, Sendable {
             return "No compatible AAC/HLS audio stream found."
         case .invalidResponse:
             return "Unexpected response format from YouTube Music."
+        case .authenticationRequired:
+            return "Sign in with Google to access this feature."
         }
     }
 }

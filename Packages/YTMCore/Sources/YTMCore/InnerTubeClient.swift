@@ -84,27 +84,100 @@ public actor InnerTubeClient {
     private var visitorData: String = ""
     private var lastBootstrapDate: Date? = nil
     private let bootstrapTTL: TimeInterval = 24 * 3600
+    private var authSession: YTMAuthSession? = nil
 
-    public init(transport: HTTPTransport = URLSessionTransport()) {
+    public init(transport: HTTPTransport = URLSessionTransport(), authSession: YTMAuthSession? = nil) {
         self.transport = transport
+        self.authSession = authSession
     }
 
-    // MARK: - Search (WEB_REMIX)
+    /// Updates or clears the signed-in Google session used for `SAPISIDHASH` authenticated requests.
+    public func setAuthSession(_ session: YTMAuthSession?) {
+        self.authSession = session
+    }
 
-    /// Searches YouTube Music songs anonymously using the `WEB_REMIX` client.
-    public func searchSongs(query: String, continuation: String? = nil) async throws -> SearchPage {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || continuation != nil else {
-            return SearchPage(tracks: [], continuation: nil)
+    public func isSignedIn() -> Bool {
+        authSession?.hasAuthCookie == true
+    }
+
+    // MARK: - Home, Library & Like APIs (WEB_REMIX)
+
+    /// Fetches Home feed shelves (`FEmusic_home`). Personalized when signed in; public charts/mixes otherwise.
+    public func fetchHomeFeed() async throws -> [HomeShelf] {
+        let json = try await postWebRemix(
+            path: "browse",
+            extraBody: ["browseId": "FEmusic_home"],
+            requiresAuth: false
+        )
+        return BrowseParser.parseHomeShelves(from: json)
+    }
+
+    /// Fetches the signed-in user's library playlists (`FEmusic_liked_playlists`).
+    public func fetchLibraryPlaylists() async throws -> [LibraryPlaylist] {
+        let json = try await postWebRemix(
+            path: "browse",
+            extraBody: ["browseId": "FEmusic_liked_playlists"],
+            requiresAuth: true
+        )
+        return BrowseParser.parseLibraryPlaylists(from: json)
+    }
+
+    /// Fetches the signed-in user's Liked Songs (`FEmusic_liked_videos`).
+    public func fetchLikedSongs() async throws -> [Track] {
+        let json = try await postWebRemix(
+            path: "browse",
+            extraBody: ["browseId": "FEmusic_liked_videos"],
+            requiresAuth: true
+        )
+        return BrowseParser.parseTrackList(from: json)
+    }
+
+    /// Fetches the signed-in user's listening history (`FEmusic_history`).
+    public func fetchHistory() async throws -> [Track] {
+        let json = try await postWebRemix(
+            path: "browse",
+            extraBody: [
+                "browseId": "FEmusic_history",
+                "params": "oggECgIIAQ%3D%3D",
+            ],
+            requiresAuth: true
+        )
+        return BrowseParser.parseTrackList(from: json)
+    }
+
+    /// Fetches tracks for a playlist (`VL...`) or album (`MPREb_...`) browseId.
+    public func fetchPlaylistTracks(browseId: String) async throws -> [Track] {
+        let json = try await postWebRemix(
+            path: "browse",
+            extraBody: ["browseId": browseId],
+            requiresAuth: false
+        )
+        return BrowseParser.parseTrackList(from: json)
+    }
+
+    /// Likes or removes like on a song for the signed-in account (`like/like` / `like/removelike`).
+    public func setLikeStatus(videoId: String, liked: Bool) async throws {
+        let path = liked ? "like/like" : "like/removelike"
+        _ = try await postWebRemix(
+            path: path,
+            extraBody: ["target": ["videoId": videoId]],
+            requiresAuth: true
+        )
+    }
+
+    private func postWebRemix(
+        path: String,
+        querySuffix: String = "",
+        extraBody: [String: Any],
+        requiresAuth: Bool
+    ) async throws -> [String: Any] {
+        if requiresAuth, authSession?.hasAuthCookie != true {
+            throw InnerTubeError.authenticationRequired
         }
 
         await ensureWebBootstrap()
 
-        var endpoint = "\(Self.webOrigin)/youtubei/v1/search?prettyPrint=false"
-        if let token = continuation,
-           let encoded = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            endpoint += "&ctoken=\(encoded)&continuation=\(encoded)"
-        }
+        let endpoint = "\(Self.webOrigin)/youtubei/v1/\(path)?prettyPrint=false\(querySuffix)"
         guard let url = URL(string: endpoint) else { throw InnerTubeError.invalidURL }
 
         var body: [String: Any] = [
@@ -122,9 +195,8 @@ public actor InnerTubeClient {
                 "user": ["lockedSafetyMode": false],
             ]
         ]
-        if continuation == nil {
-            body["query"] = trimmed
-            body["params"] = Self.songsSearchParams
+        for (k, v) in extraBody {
+            body[k] = v
         }
 
         var request = URLRequest(url: url)
@@ -137,10 +209,22 @@ public actor InnerTubeClient {
         request.setValue(Self.webOrigin, forHTTPHeaderField: "Referer")
         request.setValue("67", forHTTPHeaderField: "X-YouTube-Client-Name")
         request.setValue(webClientVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
-        request.setValue(Self.consentCookie, forHTTPHeaderField: "Cookie")
         if !visitorData.isEmpty {
             request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
         }
+
+        if let session = authSession, session.hasAuthCookie,
+           let authHeader = session.authorizationHeader(origin: Self.webOrigin) {
+            request.setValue(session.cookieHeader, forHTTPHeaderField: "Cookie")
+            request.setValue(authHeader, forHTTPHeaderField: "Authorization")
+            request.setValue(String(session.sessionIndex), forHTTPHeaderField: "X-Goog-AuthUser")
+            if let pageId = session.pageId, !pageId.isEmpty {
+                request.setValue(pageId, forHTTPHeaderField: "X-Goog-PageId")
+            }
+        } else {
+            request.setValue(Self.consentCookie, forHTTPHeaderField: "Cookie")
+        }
+
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (data, status) = try await transport.send(request)
@@ -157,6 +241,36 @@ public actor InnerTubeClient {
            !v.isEmpty {
             visitorData = v
         }
+        return json
+    }
+
+    // MARK: - Search (WEB_REMIX)
+
+    /// Searches YouTube Music songs using the `WEB_REMIX` client (authenticated when signed in).
+    public func searchSongs(query: String, continuation: String? = nil) async throws -> SearchPage {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || continuation != nil else {
+            return SearchPage(tracks: [], continuation: nil)
+        }
+
+        var querySuffix = ""
+        if let token = continuation,
+           let encoded = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            querySuffix = "&ctoken=\(encoded)&continuation=\(encoded)"
+        }
+
+        var extra: [String: Any] = [:]
+        if continuation == nil {
+            extra["query"] = trimmed
+            extra["params"] = Self.songsSearchParams
+        }
+
+        let json = try await postWebRemix(
+            path: "search",
+            querySuffix: querySuffix,
+            extraBody: extra,
+            requiresAuth: false
+        )
         return SearchParser.parseSearchPage(from: json)
     }
 
@@ -164,57 +278,17 @@ public actor InnerTubeClient {
 
     /// Fetches recommended radio tracks for `videoId` using YouTube Music's `RDAMVM` automix.
     public func fetchRadioTracks(videoId: String, limit: Int = 20) async throws -> [Track] {
-        await ensureWebBootstrap()
-
-        guard let url = URL(string: "\(Self.webOrigin)/youtubei/v1/next?prettyPrint=false") else {
-            throw InnerTubeError.invalidURL
-        }
-
-        let body: [String: Any] = [
-            "context": [
-                "client": [
-                    "clientName": "WEB_REMIX",
-                    "clientVersion": webClientVersion,
-                    "platform": "DESKTOP",
-                    "originalUrl": Self.webOrigin,
-                    "visitorData": visitorData,
-                    "hl": "en",
-                    "gl": "US",
-                ],
-                "request": ["useSsl": true],
-                "user": ["lockedSafetyMode": false],
+        let json = try await postWebRemix(
+            path: "next",
+            extraBody: [
+                "playlistId": "RDAMVM\(videoId)",
+                "params": "wAEB8gECeAE%3D",
+                "enablePersistentPlaylistPanel": true,
+                "isAudioOnly": true,
+                "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
             ],
-            "playlistId": "RDAMVM\(videoId)",
-            "params": "wAEB8gECeAE%3D",
-            "enablePersistentPlaylistPanel": true,
-            "isAudioOnly": true,
-            "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
-        ]
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 15
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(Self.webUserAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue(Self.webOrigin, forHTTPHeaderField: "Origin")
-        request.setValue(Self.webOrigin, forHTTPHeaderField: "X-Origin")
-        request.setValue(Self.webOrigin, forHTTPHeaderField: "Referer")
-        request.setValue("67", forHTTPHeaderField: "X-YouTube-Client-Name")
-        request.setValue(webClientVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
-        request.setValue(Self.consentCookie, forHTTPHeaderField: "Cookie")
-        if !visitorData.isEmpty {
-            request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
-        }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (data, status) = try await transport.send(request)
-        guard (200..<300).contains(status) else {
-            throw InnerTubeError.httpStatus(status, extractAPIErrorMessage(from: data))
-        }
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw InnerTubeError.invalidResponse
-        }
-
+            requiresAuth: false
+        )
         let tracks = SearchParser.parseRadioTracks(from: json)
         return Array(tracks.filter { $0.id != videoId }.prefix(limit))
     }

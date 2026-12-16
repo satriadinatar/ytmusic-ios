@@ -54,6 +54,15 @@ final class AudioPlayerManager {
     private(set) var isLoadingLyrics = false
     var lyricsOffset: Double = 0
 
+    // Like state (optimistic set synced with YouTube Music like/like & like/removelike)
+    private(set) var likedTrackIds: Set<String> = []
+    private(set) var isTogglingLike = false
+
+    var isCurrentTrackLiked: Bool {
+        guard let id = currentTrack?.id else { return false }
+        return likedTrackIds.contains(id)
+    }
+
     var queue: [Track] { queueController.tracks }
     var currentIndex: Int? { queueController.currentIndex }
     var currentTrack: Track? { queueController.currentTrack }
@@ -451,6 +460,46 @@ final class AudioPlayerManager {
                 self?.seek(to: positionEvent.positionTime)
             }
             return .success
+        }
+
+        commandCenter.likeCommand.isEnabled = true
+        commandCenter.likeCommand.localizedTitle = "Like"
+        commandCenter.likeCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                self?.toggleLikeCurrentTrack()
+            }
+            return .success
+        }
+    }
+
+    func toggleLikeCurrentTrack() {
+        guard let track = currentTrack, !isTogglingLike else { return }
+        let targetLiked = !likedTrackIds.contains(track.id)
+
+        if targetLiked {
+            likedTrackIds.insert(track.id)
+        } else {
+            likedTrackIds.remove(track.id)
+        }
+        MPRemoteCommandCenter.shared().likeCommand.isActive = targetLiked
+        isTogglingLike = true
+        errorMessage = nil
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.api.setLikeStatus(videoId: track.id, liked: targetLiked)
+            } catch {
+                // Revert optimistic toggle if signed out or network failed
+                if targetLiked {
+                    self.likedTrackIds.remove(track.id)
+                } else {
+                    self.likedTrackIds.insert(track.id)
+                }
+                MPRemoteCommandCenter.shared().likeCommand.isActive = self.isCurrentTrackLiked
+                self.errorMessage = error.localizedDescription
+            }
+            self.isTogglingLike = false
         }
     }
 

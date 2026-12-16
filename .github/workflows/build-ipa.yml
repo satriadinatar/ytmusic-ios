@@ -118,7 +118,7 @@ jobs:
           BUNDLE_ID="com.satriadinatar.ytmios"
           xcrun simctl install "$SIM_UDID" "$APP_PATH"
 
-          for pair in "search:01-search.png" "nowplaying:02-now-playing.png" "lyrics:03-lyrics.png"; do
+          for pair in "home:01-home.png" "library:02-library.png" "search:03-search.png" "nowplaying:04-now-playing.png" "lyrics:05-lyrics.png"; do
             screen="${pair%%:*}"
             file="${pair##*:}"
             xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" 2>/dev/null || true

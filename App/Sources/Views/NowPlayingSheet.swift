@@ -45,27 +45,40 @@ struct NowPlayingSheet: View {
                         .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
                     }
 
-                    VStack(spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(track.title)
-                                .font(.title3.weight(.bold))
-                                .lineLimit(2)
-                                .multilineTextAlignment(.center)
-                            if track.isExplicit {
-                                Text("E")
-                                    .font(.caption2.weight(.bold))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 2)
-                                    .background(Color.secondary.opacity(0.3), in: RoundedRectangle(cornerRadius: 4))
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(track.title)
+                                    .font(.title3.weight(.bold))
+                                    .lineLimit(2)
+                                if track.isExplicit {
+                                    Text("E")
+                                        .font(.caption2.weight(.bold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(Color.secondary.opacity(0.3), in: RoundedRectangle(cornerRadius: 4))
+                                }
                             }
+
+                            Text(track.album.map { "\(track.artist) • \($0)" } ?? track.artist)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
 
-                        Text(track.album.map { "\(track.artist) • \($0)" } ?? track.artist)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        Spacer(minLength: 8)
+
+                        Button {
+                            player.toggleLikeCurrentTrack()
+                        } label: {
+                            Image(systemName: player.isCurrentTrackLiked ? "heart.fill" : "heart")
+                                .font(.title2)
+                                .foregroundStyle(player.isCurrentTrackLiked ? Color.red : Color.secondary)
+                        }
+                        .disabled(player.isTogglingLike)
+                        .accessibilityLabel(player.isCurrentTrackLiked ? "Unlike song" : "Like song")
                     }
-                    .padding(.horizontal)
+                    .padding(.horizontal, 24)
 
                     // Scrubber
                     VStack(spacing: 4) {

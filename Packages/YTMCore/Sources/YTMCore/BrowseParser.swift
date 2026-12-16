@@ -1,0 +1,328 @@
+import Foundation
+
+/// A home/browse card representing either a playable song, a playlist, or an album.
+public struct BrowseCard: Identifiable, Hashable, Sendable {
+    public enum Kind: Hashable, Sendable {
+        case song(Track)
+        case playlist(browseId: String)
+        case album(browseId: String)
+    }
+
+    public let id: String
+    public let title: String
+    public let subtitle: String
+    public let artworkURL: URL?
+    public let kind: Kind
+
+    public init(id: String, title: String, subtitle: String, artworkURL: URL? = nil, kind: Kind) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.artworkURL = artworkURL
+        self.kind = kind
+    }
+}
+
+/// A horizontal or vertical shelf on the YouTube Music Home feed (e.g. Quick Picks, Listen Again, Mixed for You).
+public struct HomeShelf: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let title: String
+    public let items: [BrowseCard]
+
+    public init(id: String, title: String, items: [BrowseCard]) {
+        self.id = id
+        self.title = title
+        self.items = items
+    }
+}
+
+/// A playlist entry in the user's YouTube Music Library (`FEmusic_liked_playlists`).
+public struct LibraryPlaylist: Identifiable, Hashable, Sendable {
+    public let id: String // browseId (e.g. "VLLM" or "VLPL...")
+    public let title: String
+    public let subtitle: String
+    public let artworkURL: URL?
+
+    public init(id: String, title: String, subtitle: String = "", artworkURL: URL? = nil) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.artworkURL = artworkURL
+    }
+}
+
+/// Song rating state returned by YouTube Music.
+public enum LikeStatus: String, Sendable, Equatable {
+    case liked = "LIKE"
+    case disliked = "DISLIKE"
+    case indifferent = "INDIFFERENT"
+}
+
+/// Parses YouTube Music `WEB_REMIX` `/browse` JSON payloads for Home, Library, Playlists, and History.
+public enum BrowseParser {
+
+    // MARK: - Home Feed (FEmusic_home)
+
+    public static func parseHomeShelves(from json: [String: Any]) -> [HomeShelf] {
+        let sections = extractSections(from: json)
+        var shelves: [HomeShelf] = []
+
+        for (index, section) in sections.enumerated() {
+            if let carousel = section["musicCarouselShelfRenderer"] as? [String: Any] {
+                let header = (carousel["header"] as? [String: Any])?["musicCarouselShelfBasicHeaderRenderer"] as? [String: Any]
+                let title = extractText(header?["title"])
+                let rawItems = carousel["contents"] as? [[String: Any]] ?? []
+                let cards = rawItems.compactMap(parseShelfItem)
+                if !cards.isEmpty {
+                    let shelfTitle = title.isEmpty ? "Recommended" : title
+                    shelves.append(HomeShelf(id: "\(index)-\(shelfTitle)", title: shelfTitle, items: cards))
+                }
+            } else if let shelf = section["musicShelfRenderer"] as? [String: Any] {
+                let title = extractText(shelf["title"])
+                let rawItems = shelf["contents"] as? [[String: Any]] ?? []
+                let cards = rawItems.compactMap(parseShelfItem)
+                if !cards.isEmpty {
+                    let shelfTitle = title.isEmpty ? "Quick Picks" : title
+                    shelves.append(HomeShelf(id: "\(index)-\(shelfTitle)", title: shelfTitle, items: cards))
+                }
+            }
+        }
+
+        return shelves
+    }
+
+    // MARK: - Library Playlists (FEmusic_liked_playlists)
+
+    public static func parseLibraryPlaylists(from json: [String: Any]) -> [LibraryPlaylist] {
+        let sections = extractSections(from: json)
+        var playlists: [LibraryPlaylist] = []
+        var seen = Set<String>()
+
+        for section in sections {
+            if let grid = section["gridRenderer"] as? [String: Any],
+               let items = grid["items"] as? [[String: Any]] {
+                for item in items {
+                    if let twoRow = item["musicTwoRowItemRenderer"] as? [String: Any],
+                       let playlist = parseTwoRowPlaylist(twoRow),
+                       seen.insert(playlist.id).inserted {
+                        playlists.append(playlist)
+                    }
+                }
+            } else if let shelf = section["musicShelfRenderer"] as? [String: Any],
+                      let items = shelf["contents"] as? [[String: Any]] {
+                for item in items {
+                    if let row = item["musicResponsiveListItemRenderer"] as? [String: Any],
+                       let playlist = parseResponsivePlaylist(row),
+                       seen.insert(playlist.id).inserted {
+                        playlists.append(playlist)
+                    }
+                }
+            }
+        }
+
+        return playlists
+    }
+
+    // MARK: - Track Lists (Liked Songs, History, Playlist / Album Detail)
+
+    public static func parseTrackList(from json: [String: Any]) -> [Track] {
+        var tracks: [Track] = []
+        var seen = Set<String>()
+
+        // Two-column browse layout (newer playlist/album detail pages)
+        if let contents = json["contents"] as? [String: Any],
+           let twoCol = contents["twoColumnBrowseResultsRenderer"] as? [String: Any],
+           let secondary = twoCol["secondaryContents"] as? [String: Any],
+           let sectionList = secondary["sectionListRenderer"] as? [String: Any],
+           let sections = sectionList["contents"] as? [[String: Any]] {
+            collectTracks(from: sections, into: &tracks, seen: &seen)
+        }
+
+        // Standard single-column browse layout (Liked Songs, History, older playlists)
+        let sections = extractSections(from: json)
+        collectTracks(from: sections, into: &tracks, seen: &seen)
+
+        return tracks
+    }
+
+    // MARK: - Internal Helpers
+
+    private static func collectTracks(from sections: [[String: Any]], into tracks: inout [Track], seen: inout Set<String>) {
+        for section in sections {
+            let rawItems: [[String: Any]]
+            if let playlistShelf = section["musicPlaylistShelfRenderer"] as? [String: Any] {
+                rawItems = playlistShelf["contents"] as? [[String: Any]] ?? []
+            } else if let shelf = section["musicShelfRenderer"] as? [String: Any] {
+                rawItems = shelf["contents"] as? [[String: Any]] ?? []
+            } else {
+                continue
+            }
+
+            for item in rawItems {
+                guard let renderer = item["musicResponsiveListItemRenderer"] as? [String: Any],
+                      let track = SearchParser.parseSongRow(renderer)
+                else { continue }
+                if seen.insert(track.id).inserted {
+                    tracks.append(track)
+                }
+            }
+        }
+    }
+
+    private static func extractSections(from json: [String: Any]) -> [[String: Any]] {
+        guard let contents = json["contents"] as? [String: Any],
+              let singleCol = contents["singleColumnBrowseResultsRenderer"] as? [String: Any],
+              let tabs = singleCol["tabs"] as? [[String: Any]]
+        else {
+            return []
+        }
+
+        let selectedTab = tabs.first { ($0["tabRenderer"] as? [String: Any])?["selected"] as? Bool == true }
+            ?? tabs.first
+        guard let tabRenderer = selectedTab?["tabRenderer"] as? [String: Any],
+              let tabContent = tabRenderer["content"] as? [String: Any],
+              let sectionList = tabContent["sectionListRenderer"] as? [String: Any],
+              let sections = sectionList["contents"] as? [[String: Any]]
+        else {
+            return []
+        }
+        return sections
+    }
+
+    private static func parseShelfItem(_ item: [String: Any]) -> BrowseCard? {
+        if let row = item["musicResponsiveListItemRenderer"] as? [String: Any],
+           let track = SearchParser.parseSongRow(row) {
+            return BrowseCard(
+                id: track.id,
+                title: track.title,
+                subtitle: track.album.map { "\(track.artist) • \($0)" } ?? track.artist,
+                artworkURL: track.artworkURL,
+                kind: .song(track)
+            )
+        }
+
+        if let twoRow = item["musicTwoRowItemRenderer"] as? [String: Any] {
+            return parseTwoRowCard(twoRow)
+        }
+
+        return nil
+    }
+
+    private static func parseTwoRowCard(_ renderer: [String: Any]) -> BrowseCard? {
+        let title = extractText(renderer["title"])
+        guard !title.isEmpty else { return nil }
+        let subtitle = extractText(renderer["subtitle"])
+        let artworkURL = extractBestThumbnail(from: renderer)
+
+        if let nav = renderer["navigationEndpoint"] as? [String: Any] {
+            if let watch = nav["watchEndpoint"] as? [String: Any],
+               let videoId = watch["videoId"] as? String,
+               !videoId.isEmpty {
+                let track = Track(
+                    id: videoId,
+                    title: title,
+                    artist: subtitle.isEmpty ? "Unknown Artist" : subtitle,
+                    artworkURL: artworkURL
+                )
+                return BrowseCard(
+                    id: videoId,
+                    title: title,
+                    subtitle: subtitle,
+                    artworkURL: artworkURL,
+                    kind: .song(track)
+                )
+            }
+
+            if let browse = nav["browseEndpoint"] as? [String: Any],
+               let browseId = browse["browseId"] as? String,
+               !browseId.isEmpty {
+                let pageType = ((browse["browseEndpointContextSupportedConfigs"] as? [String: Any])?["browseEndpointContextMusicConfig"] as? [String: Any])?["pageType"] as? String
+                if pageType == "MUSIC_PAGE_TYPE_ALBUM" || browseId.hasPrefix("MPREb_") {
+                    return BrowseCard(
+                        id: browseId,
+                        title: title,
+                        subtitle: subtitle,
+                        artworkURL: artworkURL,
+                        kind: .album(browseId: browseId)
+                    )
+                }
+                if pageType == "MUSIC_PAGE_TYPE_PLAYLIST" || browseId.hasPrefix("VL") || browseId.hasPrefix("RDCLAK") {
+                    return BrowseCard(
+                        id: browseId,
+                        title: title,
+                        subtitle: subtitle,
+                        artworkURL: artworkURL,
+                        kind: .playlist(browseId: browseId)
+                    )
+                }
+            }
+        }
+
+        return nil
+    }
+
+    private static func parseTwoRowPlaylist(_ renderer: [String: Any]) -> LibraryPlaylist? {
+        let title = extractText(renderer["title"])
+        guard !title.isEmpty else { return nil }
+        guard let nav = renderer["navigationEndpoint"] as? [String: Any],
+              let browse = nav["browseEndpoint"] as? [String: Any],
+              let browseId = browse["browseId"] as? String,
+              !browseId.isEmpty
+        else { return nil }
+
+        // Skip the "New playlist" creation tile if present
+        if browseId == "FEmusic_new_playlist" { return nil }
+
+        return LibraryPlaylist(
+            id: browseId,
+            title: title,
+            subtitle: extractText(renderer["subtitle"]),
+            artworkURL: extractBestThumbnail(from: renderer)
+        )
+    }
+
+    private static func parseResponsivePlaylist(_ renderer: [String: Any]) -> LibraryPlaylist? {
+        guard let nav = renderer["navigationEndpoint"] as? [String: Any],
+              let browse = nav["browseEndpoint"] as? [String: Any],
+              let browseId = browse["browseId"] as? String,
+              !browseId.isEmpty
+        else { return nil }
+
+        let columns = renderer["flexColumns"] as? [[String: Any]] ?? []
+        let title = extractFlexColumnText(columns, at: 0)
+        guard !title.isEmpty else { return nil }
+        let subtitle = extractFlexColumnText(columns, at: 1)
+
+        return LibraryPlaylist(
+            id: browseId,
+            title: title,
+            subtitle: subtitle,
+            artworkURL: extractBestThumbnail(from: renderer)
+        )
+    }
+
+    private static func extractFlexColumnText(_ columns: [[String: Any]], at index: Int) -> String {
+        guard index < columns.count,
+              let col = columns[index]["musicResponsiveListItemFlexColumnRenderer"] as? [String: Any]
+        else { return "" }
+        return extractText(col["text"])
+    }
+
+    private static func extractText(_ node: Any?) -> String {
+        guard let dict = node as? [String: Any] else { return "" }
+        if let runs = dict["runs"] as? [[String: Any]] {
+            return runs.compactMap { $0["text"] as? String }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return (dict["simpleText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private static func extractBestThumbnail(from renderer: [String: Any]) -> URL? {
+        let container = (renderer["thumbnailRenderer"] as? [String: Any])
+            ?? (renderer["thumbnail"] as? [String: Any])
+        let musicThumb = container?["musicThumbnailRenderer"] as? [String: Any]
+        let thumbDict = (musicThumb?["thumbnail"] as? [String: Any]) ?? container
+        let thumbnails = thumbDict?["thumbnails"] as? [[String: Any]] ?? []
+        let best = thumbnails.max { (($0["width"] as? Int) ?? 0) < (($1["width"] as? Int) ?? 0) }
+        return (best?["url"] as? String).flatMap(URL.init(string:))
+    }
+}

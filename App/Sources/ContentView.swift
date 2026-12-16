@@ -2,14 +2,91 @@ import SwiftUI
 import YTMCore
 
 struct ContentView: View {
+    enum Tab: Hashable {
+        case home
+        case search
+        case library
+    }
+
+    @Environment(AudioPlayerManager.self) private var player
+    @Environment(AuthManager.self) private var auth
+
+    @State private var selectedTab: Tab = .home
+    @State private var showNowPlaying = false
+    @State private var startSheetWithLyrics = false
+    @State private var showGoogleLogin = false
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            TabView(selection: $selectedTab) {
+                HomeView(onRequestSignIn: { showGoogleLogin = true })
+                    .tabItem {
+                        Label("Home", systemImage: "house.fill")
+                    }
+                    .tag(Tab.home)
+
+                SearchTabView()
+                    .tabItem {
+                        Label("Search", systemImage: "magnifyingglass")
+                    }
+                    .tag(Tab.search)
+
+                LibraryView(onRequestSignIn: { showGoogleLogin = true })
+                    .tabItem {
+                        Label("Library", systemImage: "music.note.list")
+                    }
+                    .tag(Tab.library)
+            }
+            .tint(.red)
+
+            if player.currentTrack != nil {
+                MiniPlayerBar {
+                    startSheetWithLyrics = false
+                    showNowPlaying = true
+                }
+                .padding(.bottom, 54)
+            }
+        }
+        .sheet(isPresented: $showNowPlaying) {
+            NowPlayingSheet(initialShowLyrics: startSheetWithLyrics)
+        }
+        .sheet(isPresented: $showGoogleLogin) {
+            GoogleLoginSheet { session in
+                auth.saveSession(session)
+            }
+        }
+        .onAppear {
+            if let screen = player.loadPreviewStateIfNeeded() {
+                switch screen {
+                case "home":
+                    selectedTab = .home
+                case "library":
+                    selectedTab = .library
+                case "search":
+                    selectedTab = .search
+                case "nowplaying":
+                    selectedTab = .search
+                    startSheetWithLyrics = false
+                    showNowPlaying = true
+                case "lyrics":
+                    selectedTab = .search
+                    startSheetWithLyrics = true
+                    showNowPlaying = true
+                default:
+                    selectedTab = .home
+                }
+            }
+        }
+    }
+}
+
+private struct SearchTabView: View {
     @Environment(AudioPlayerManager.self) private var player
 
     @State private var searchQuery = ""
     @State private var results: [Track] = []
     @State private var isSearching = false
     @State private var searchError: String? = nil
-    @State private var showNowPlaying = false
-    @State private var startSheetWithLyrics = false
 
     var body: some View {
         NavigationStack {
@@ -38,7 +115,7 @@ struct ContentView: View {
                                 Button {
                                     player.play(track: track, in: results)
                                 } label: {
-                                    TrackRow(
+                                    TrackListRow(
                                         track: track,
                                         isCurrent: player.currentTrack?.id == track.id
                                     )
@@ -70,7 +147,7 @@ struct ContentView: View {
                     .listStyle(.plain)
                 }
             }
-            .navigationTitle("YTM")
+            .navigationTitle("Search")
             .searchable(text: $searchQuery, prompt: "Songs, artists, albums")
             .onSubmit(of: .search) {
                 Task { await performSearch() }
@@ -86,26 +163,10 @@ struct ContentView: View {
                     }
                 }
             }
-            .safeAreaInset(edge: .bottom) {
-                MiniPlayerBar {
-                    startSheetWithLyrics = false
-                    showNowPlaying = true
-                }
-            }
-            .sheet(isPresented: $showNowPlaying) {
-                NowPlayingSheet(initialShowLyrics: startSheetWithLyrics)
-            }
             .onAppear {
-                if let screen = player.loadPreviewStateIfNeeded() {
+                if ProcessInfo.processInfo.arguments.contains("--ci-screen=search") && results.isEmpty {
                     results = player.queue
                     searchQuery = "Daft Punk"
-                    if screen == "nowplaying" {
-                        startSheetWithLyrics = false
-                        showNowPlaying = true
-                    } else if screen == "lyrics" {
-                        startSheetWithLyrics = true
-                        showNowPlaying = true
-                    }
                 }
             }
         }
@@ -124,70 +185,5 @@ struct ContentView: View {
             searchError = error.localizedDescription
         }
         isSearching = false
-    }
-}
-
-private struct TrackRow: View {
-    let track: Track
-    let isCurrent: Bool
-
-    var body: some View {
-        HStack(spacing: 12) {
-            AsyncImage(url: track.artworkURL) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                default:
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(Color.secondary.opacity(0.2))
-                        .overlay {
-                            Image(systemName: "music.note")
-                                .foregroundStyle(.secondary)
-                        }
-                }
-            }
-            .frame(width: 48, height: 48)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    Text(track.title)
-                        .font(.body.weight(isCurrent ? .semibold : .regular))
-                        .foregroundStyle(isCurrent ? .red : .primary)
-                        .lineLimit(1)
-                    if track.isExplicit {
-                        Text("E")
-                            .font(.caption2.weight(.bold))
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(Color.secondary.opacity(0.25), in: RoundedRectangle(cornerRadius: 3))
-                    }
-                }
-
-                Text(track.album.map { "\(track.artist) • \($0)" } ?? track.artist)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 8)
-
-            if isCurrent {
-                Image(systemName: "waveform")
-                    .foregroundStyle(.red)
-            } else if track.durationSeconds > 0 {
-                Text(formatDuration(track.durationSeconds))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.vertical, 2)
-    }
-
-    private func formatDuration(_ seconds: Double) -> String {
-        let total = Int(seconds)
-        return String(format: "%d:%02d", total / 60, total % 60)
     }
 }
