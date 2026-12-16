@@ -25,7 +25,7 @@ jobs:
   build-ipa:
     name: Build Unsigned IPA (macOS)
     needs: test-core
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -67,8 +67,9 @@ jobs:
 
   simulator-screenshots:
     name: Capture iOS Simulator Screenshots (macOS)
+    if: github.event_name == 'workflow_dispatch'
     needs: test-core
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
