@@ -4,43 +4,155 @@ import YTMCore
 struct ContentView: View {
     @Environment(AudioPlayerManager.self) private var player
 
-    @State private var queue: [Track] = [
-        Track(id: "demo-1", title: "Demo Track 1", artist: "Artist A", album: "Album 1", durationSeconds: 210),
-        Track(id: "demo-2", title: "Demo Track 2", artist: "Artist A", album: "Album 1", durationSeconds: 195),
-        Track(id: "demo-3", title: "Demo Track 3", artist: "Artist B", album: "Album 2", durationSeconds: 240),
-        Track(id: "demo-4", title: "Demo Track 4", artist: "Artist C", album: "Album 3", durationSeconds: 185),
-    ]
+    @State private var searchQuery = ""
+    @State private var results: [Track] = []
+    @State private var isSearching = false
+    @State private var searchError: String? = nil
+    @State private var showNowPlaying = false
 
     var body: some View {
         NavigationStack {
-            List {
-                Section("Commute Queue (Starter)") {
-                    ForEach(queue) { track in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(track.title)
-                                .font(.headline)
-                            Text(track.artist)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+            Group {
+                if isSearching && results.isEmpty {
+                    ProgressView("Searching YouTube Music...")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if results.isEmpty {
+                    ContentUnavailableView {
+                        Label("Search YouTube Music", systemImage: "magnifyingglass")
+                    } description: {
+                        Text("Find songs to play with hardware-decoded AAC/HLS audio and background commute controls.")
+                    }
+                } else {
+                    List {
+                        if let error = searchError ?? player.errorMessage {
+                            Section {
+                                Text(error)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            }
+                        }
+
+                        Section("Songs") {
+                            ForEach(results) { track in
+                                Button {
+                                    player.play(track: track, in: results)
+                                } label: {
+                                    TrackRow(
+                                        track: track,
+                                        isCurrent: player.currentTrack?.id == track.id
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("YTM")
+            .searchable(text: $searchQuery, prompt: "Songs, artists, albums")
+            .onSubmit(of: .search) {
+                Task { await performSearch() }
+            }
+            .toolbar {
+                if !player.queue.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            player.shuffleQueue()
+                        } label: {
+                            Label("Shuffle", systemImage: "shuffle")
                         }
                     }
                 }
-
-                Section("Status") {
-                    LabeledContent("Audio Engine", value: player.isPlaying ? "Playing" : "Idle")
-                    LabeledContent("Build Target", value: "iOS 17+ Native SwiftUI")
+            }
+            .safeAreaInset(edge: .bottom) {
+                MiniPlayerBar {
+                    showNowPlaying = true
                 }
             }
-            .navigationTitle("ytmusic-ios")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        queue = DitheredShuffle.shuffle(queue, previousArtist: player.currentTrack?.artist)
-                    } label: {
-                        Label("Shuffle", systemImage: "shuffle")
-                    }
-                }
+            .sheet(isPresented: $showNowPlaying) {
+                NowPlayingSheet()
             }
         }
+    }
+
+    private func performSearch() async {
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return }
+
+        isSearching = true
+        searchError = nil
+        do {
+            let page = try await player.api.searchSongs(query: query)
+            results = page.tracks
+        } catch {
+            searchError = error.localizedDescription
+        }
+        isSearching = false
+    }
+}
+
+private struct TrackRow: View {
+    let track: Track
+    let isCurrent: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            AsyncImage(url: track.artworkURL) { phase in
+                switch phase {
+                case .success(let image):
+                    image
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                default:
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(Color.secondary.opacity(0.2))
+                        .overlay {
+                            Image(systemName: "music.note")
+                                .foregroundStyle(.secondary)
+                        }
+                }
+            }
+            .frame(width: 48, height: 48)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Text(track.title)
+                        .font(.body.weight(isCurrent ? .semibold : .regular))
+                        .foregroundStyle(isCurrent ? .red : .primary)
+                        .lineLimit(1)
+                    if track.isExplicit {
+                        Text("E")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.secondary.opacity(0.25), in: RoundedRectangle(cornerRadius: 3))
+                    }
+                }
+
+                Text(track.album.map { "\(track.artist) • \($0)" } ?? track.artist)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            if isCurrent {
+                Image(systemName: "waveform")
+                    .foregroundStyle(.red)
+            } else if track.durationSeconds > 0 {
+                Text(formatDuration(track.durationSeconds))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func formatDuration(_ seconds: Double) -> String {
+        let total = Int(seconds)
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
 }

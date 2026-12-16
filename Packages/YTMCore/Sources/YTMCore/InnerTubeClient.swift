@@ -1,0 +1,372 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// Minimal HTTP transport abstraction so `InnerTubeClient` is testable offline on Linux & iOS.
+public protocol HTTPTransport: Sendable {
+    func send(_ request: URLRequest) async throws -> (Data, Int)
+}
+
+/// Default `URLSession`-backed transport.
+public struct URLSessionTransport: HTTPTransport {
+    private let session: URLSession
+
+    public init(session: URLSession = .shared) {
+        self.session = session
+    }
+
+    public func send(_ request: URLRequest) async throws -> (Data, Int) {
+        #if canImport(FoundationNetworking)
+        return try await withCheckedThrowingContinuation { continuation in
+            let task = session.dataTask(with: request) { data, response, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                continuation.resume(returning: (data ?? Data(), status))
+            }
+            task.resume()
+        }
+        #else
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        return (data, status)
+        #endif
+    }
+}
+
+/// Native Swift YouTube Music InnerTube API client.
+///
+/// - Search uses `WEB_REMIX` (anonymous with `SOCS` consent cookie + live `visitorData`).
+/// - Audio stream resolution uses `VISIONOS` `/player` (with `IOS_PRODUCER` fallback for Made for Kids),
+///   returning hardware-decodable AAC (`itag 140`/`139`) and an audio-only HLS (`itag 234`) fallback URL.
+public actor InnerTubeClient {
+    public static let webOrigin = "https://music.youtube.com"
+    public static let webUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+    private static let fallbackWebVersion = "1.20261006.10.00"
+    private static let consentCookie = "SOCS=CAISAiAD"
+    private static let songsSearchParams = "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"
+
+    private struct PlayerClientProfile: Sendable {
+        let name: String
+        let id: String
+        let version: String
+        let userAgent: String
+        let model: String
+        let osName: String
+        let osVersion: String
+    }
+
+    private static let visionOS = PlayerClientProfile(
+        name: "VISIONOS",
+        id: "101",
+        version: "1.02",
+        userAgent: webUserAgent,
+        model: "RealityDevice17,1",
+        osName: "visionOS",
+        osVersion: "26.5.23O471"
+    )
+
+    private static let iosProducer = PlayerClientProfile(
+        name: "IOS_PRODUCER",
+        id: "92",
+        version: "0.147.945",
+        userAgent: "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        model: "iPhone16,2",
+        osName: "iPhone",
+        osVersion: "18.3.2.22D82"
+    )
+
+    private let transport: HTTPTransport
+    private var webClientVersion: String = InnerTubeClient.fallbackWebVersion
+    private var visitorData: String = ""
+    private var lastBootstrapDate: Date? = nil
+    private let bootstrapTTL: TimeInterval = 24 * 3600
+
+    public init(transport: HTTPTransport = URLSessionTransport()) {
+        self.transport = transport
+    }
+
+    // MARK: - Search (WEB_REMIX)
+
+    /// Searches YouTube Music songs anonymously using the `WEB_REMIX` client.
+    public func searchSongs(query: String, continuation: String? = nil) async throws -> SearchPage {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || continuation != nil else {
+            return SearchPage(tracks: [], continuation: nil)
+        }
+
+        await ensureWebBootstrap()
+
+        var endpoint = "\(Self.webOrigin)/youtubei/v1/search?prettyPrint=false"
+        if let token = continuation,
+           let encoded = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            endpoint += "&ctoken=\(encoded)&continuation=\(encoded)"
+        }
+        guard let url = URL(string: endpoint) else { throw InnerTubeError.invalidURL }
+
+        var body: [String: Any] = [
+            "context": [
+                "client": [
+                    "clientName": "WEB_REMIX",
+                    "clientVersion": webClientVersion,
+                    "platform": "DESKTOP",
+                    "originalUrl": Self.webOrigin,
+                    "visitorData": visitorData,
+                    "hl": "en",
+                    "gl": "US",
+                ],
+                "request": ["useSsl": true],
+                "user": ["lockedSafetyMode": false],
+            ]
+        ]
+        if continuation == nil {
+            body["query"] = trimmed
+            body["params"] = Self.songsSearchParams
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(Self.webUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(Self.webOrigin, forHTTPHeaderField: "Origin")
+        request.setValue(Self.webOrigin, forHTTPHeaderField: "X-Origin")
+        request.setValue(Self.webOrigin, forHTTPHeaderField: "Referer")
+        request.setValue("67", forHTTPHeaderField: "X-YouTube-Client-Name")
+        request.setValue(webClientVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
+        request.setValue(Self.consentCookie, forHTTPHeaderField: "Cookie")
+        if !visitorData.isEmpty {
+            request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, status) = try await transport.send(request)
+        guard (200..<300).contains(status) else {
+            let msg = extractAPIErrorMessage(from: data)
+            throw InnerTubeError.httpStatus(status, msg)
+        }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw InnerTubeError.invalidResponse
+        }
+        if visitorData.isEmpty,
+           let respCtx = json["responseContext"] as? [String: Any],
+           let v = respCtx["visitorData"] as? String,
+           !v.isEmpty {
+            visitorData = v
+        }
+        return SearchParser.parseSearchPage(from: json)
+    }
+
+    // MARK: - Audio Stream Resolution (visionOS + iOS Producer fallback)
+
+    /// Resolves a playable AAC + HLS fallback audio stream for `videoId`.
+    public func resolveAudioStream(videoId: String) async throws -> ResolvedAudioStream {
+        await ensureWebBootstrap()
+
+        do {
+            let resp = try await fetchPlayer(videoId: videoId, client: Self.visionOS)
+            return try await buildResolvedStream(videoId: videoId, response: resp, client: Self.visionOS)
+        } catch let error as InnerTubeError {
+            // Fallback to IOS_PRODUCER (e.g. Made for Kids tracks rejected by visionOS)
+            if case .unplayable = error {
+                let resp = try await fetchPlayer(videoId: videoId, client: Self.iosProducer)
+                return try await buildResolvedStream(videoId: videoId, response: resp, client: Self.iosProducer)
+            }
+            throw error
+        }
+    }
+
+    private func fetchPlayer(videoId: String, client: PlayerClientProfile) async throws -> [String: Any] {
+        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
+            throw InnerTubeError.invalidURL
+        }
+
+        let body: [String: Any] = [
+            "context": [
+                "client": [
+                    "clientName": client.name,
+                    "clientVersion": client.version,
+                    "deviceMake": "Apple",
+                    "deviceModel": client.model,
+                    "userAgent": client.userAgent,
+                    "osName": client.osName,
+                    "osVersion": client.osVersion,
+                    "hl": "en",
+                    "gl": "US",
+                    "visitorData": visitorData,
+                ]
+            ],
+            "videoId": videoId,
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+        ]
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 12
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(client.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(client.id, forHTTPHeaderField: "X-YouTube-Client-Name")
+        request.setValue(client.version, forHTTPHeaderField: "X-YouTube-Client-Version")
+        request.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
+        if !visitorData.isEmpty {
+            request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, status) = try await transport.send(request)
+        guard (200..<300).contains(status) else {
+            throw InnerTubeError.httpStatus(status, extractAPIErrorMessage(from: data))
+        }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw InnerTubeError.invalidResponse
+        }
+
+        if let playability = json["playabilityStatus"] as? [String: Any],
+           let playStatus = playability["status"] as? String,
+           playStatus != "OK" {
+            let reason = (playability["reason"] as? String) ?? ""
+            throw InnerTubeError.unplayable(status: playStatus, reason: reason)
+        }
+
+        return json
+    }
+
+    private func buildResolvedStream(
+        videoId: String,
+        response: [String: Any],
+        client: PlayerClientProfile
+    ) async throws -> ResolvedAudioStream {
+        let streamingData = response["streamingData"] as? [String: Any] ?? [:]
+        let adaptiveFormats = streamingData["adaptiveFormats"] as? [[String: Any]] ?? []
+
+        let aacFormat = StreamFormatSelector.pickBestAACFormat(in: adaptiveFormats)
+        let audioTrackId = (aacFormat?["audioTrack"] as? [String: Any])?["id"] as? String
+        let loudnessDb = StreamFormatSelector.extractLoudnessDb(response: response, format: aacFormat)
+
+        let durationMs = StreamFormatSelector.doubleValue(aacFormat?["approxDurationMs"]) ?? 0
+        let videoLength = StreamFormatSelector.doubleValue((response["videoDetails"] as? [String: Any])?["lengthSeconds"]) ?? 0
+        let durationSeconds = durationMs > 0 ? (durationMs / 1000.0) : videoLength
+        let bitrate = StreamFormatSelector.intValue(aacFormat?["averageBitrate"])
+            ?? StreamFormatSelector.intValue(aacFormat?["bitrate"])
+
+        // Resolve audio-only HLS playlist (itag 234) if hlsManifestUrl is present
+        var hlsAudioURL: URL? = nil
+        if let masterStr = streamingData["hlsManifestUrl"] as? String,
+           let masterURL = URL(string: masterStr) {
+            hlsAudioURL = await resolveAudioOnlyHLSURL(
+                masterURL: masterURL,
+                audioTrackId: audioTrackId,
+                userAgent: client.userAgent
+            ) ?? masterURL
+        }
+
+        if let urlStr = aacFormat?["url"] as? String,
+           let primaryURL = URL(string: urlStr) {
+            return ResolvedAudioStream(
+                videoId: videoId,
+                primaryURL: primaryURL,
+                hlsFallbackURL: hlsAudioURL,
+                durationSeconds: durationSeconds,
+                loudnessDb: loudnessDb,
+                bitrate: bitrate,
+                isHLS: false,
+                userAgent: client.userAgent
+            )
+        }
+
+        if let hlsURL = hlsAudioURL {
+            return ResolvedAudioStream(
+                videoId: videoId,
+                primaryURL: hlsURL,
+                hlsFallbackURL: nil,
+                durationSeconds: durationSeconds,
+                loudnessDb: loudnessDb,
+                bitrate: bitrate,
+                isHLS: true,
+                userAgent: client.userAgent
+            )
+        }
+
+        throw InnerTubeError.noPlayableStream
+    }
+
+    private func resolveAudioOnlyHLSURL(
+        masterURL: URL,
+        audioTrackId: String?,
+        userAgent: String
+    ) async -> URL? {
+        var request = URLRequest(url: masterURL)
+        request.timeoutInterval = 8
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+
+        guard let (data, status) = try? await transport.send(request),
+              (200..<300).contains(status),
+              let text = String(data: data, encoding: .utf8),
+              let playlistStr = StreamFormatSelector.extractHLSAudioPlaylist(
+                masterM3U8: text,
+                groupId: "234",
+                audioTrackId: audioTrackId
+              )
+        else {
+            return nil
+        }
+        return URL(string: playlistStr)
+    }
+
+    // MARK: - Bootstrap live clientVersion & visitorData
+
+    private func ensureWebBootstrap() async {
+        if let last = lastBootstrapDate, Date().timeIntervalSince(last) < bootstrapTTL {
+            return
+        }
+        lastBootstrapDate = Date()
+
+        guard let url = URL(string: Self.webOrigin) else { return }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        request.setValue(Self.webUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(Self.consentCookie, forHTTPHeaderField: "Cookie")
+
+        guard let (data, status) = try? await transport.send(request),
+              (200..<300).contains(status),
+              let html = String(data: data, encoding: .utf8)
+        else {
+            return
+        }
+
+        if let version = extractQuotedValue(in: html, key: "INNERTUBE_CLIENT_VERSION")
+            ?? extractQuotedValue(in: html, key: "INNERTUBE_CONTEXT_CLIENT_VERSION"),
+           !version.isEmpty {
+            webClientVersion = version
+        }
+        if let visitor = extractQuotedValue(in: html, key: "VISITOR_DATA")
+            ?? extractQuotedValue(in: html, key: "visitorData"),
+           !visitor.isEmpty {
+            visitorData = visitor
+        }
+    }
+
+    private func extractQuotedValue(in html: String, key: String) -> String? {
+        let marker = "\"\(key)\":\""
+        guard let start = html.range(of: marker)?.upperBound,
+              let end = html[start...].firstIndex(of: "\"")
+        else {
+            return nil
+        }
+        return String(html[start..<end])
+    }
+
+    private func extractAPIErrorMessage(from data: Data) -> String {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let error = json["error"] as? [String: Any],
+              let message = error["message"] as? String
+        else {
+            return ""
+        }
+        return message
+    }
+}
