@@ -8,34 +8,40 @@ struct NowPlayingSheet: View {
     @State private var isScrubbing = false
     @State private var scrubTime: Double = 0
     @State private var showQueue = false
+    @State private var showLyrics = false
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 22) {
+            VStack(spacing: 18) {
                 if let track = player.currentTrack {
-                    Spacer(minLength: 4)
+                    if showLyrics {
+                        LyricsView()
+                            .frame(maxHeight: 330)
+                    } else {
+                        Spacer(minLength: 4)
 
-                    AsyncImage(url: track.artworkURL) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                        default:
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(Color.secondary.opacity(0.2))
-                                .overlay {
-                                    Image(systemName: "music.note")
-                                        .font(.system(size: 52))
-                                        .foregroundStyle(.secondary)
-                                }
+                        AsyncImage(url: track.artworkURL) { phase in
+                            switch phase {
+                            case .success(let image):
+                                image
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                            default:
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .fill(Color.secondary.opacity(0.2))
+                                    .overlay {
+                                        Image(systemName: "music.note")
+                                            .font(.system(size: 52))
+                                            .foregroundStyle(.secondary)
+                                    }
+                            }
                         }
+                        .frame(width: 260, height: 260)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
                     }
-                    .frame(width: 280, height: 280)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
 
-                    VStack(spacing: 6) {
+                    VStack(spacing: 4) {
                         HStack(spacing: 6) {
                             Text(track.title)
                                 .font(.title3.weight(.bold))
@@ -84,12 +90,20 @@ struct NowPlayingSheet: View {
                     .padding(.horizontal, 24)
 
                     // Transport controls
-                    HStack(spacing: 42) {
+                    HStack(spacing: 30) {
+                        Button {
+                            player.toggleShuffle()
+                        } label: {
+                            Image(systemName: "shuffle")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(player.isShuffled ? .red : .secondary)
+                        }
+
                         Button {
                             player.playPrevious()
                         } label: {
                             Image(systemName: "backward.fill")
-                                .font(.title)
+                                .font(.title2)
                         }
                         .disabled(!player.hasPrevious)
 
@@ -102,17 +116,25 @@ struct NowPlayingSheet: View {
                                     .frame(width: 56, height: 56)
                             } else {
                                 Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                    .font(.system(size: 62))
+                                    .font(.system(size: 60))
                             }
                         }
 
                         Button {
-                            player.playNext()
+                            player.playNext(manual: true)
                         } label: {
                             Image(systemName: "forward.fill")
-                                .font(.title)
+                                .font(.title2)
                         }
                         .disabled(!player.hasNext)
+
+                        Button {
+                            player.cycleRepeatMode()
+                        } label: {
+                            Image(systemName: repeatIcon)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(player.repeatMode == .off ? .secondary : .red)
+                        }
                     }
                     .foregroundStyle(.primary)
 
@@ -124,25 +146,41 @@ struct NowPlayingSheet: View {
                             .padding(.horizontal)
                     }
 
-                    HStack(spacing: 28) {
+                    // Bottom action pills
+                    HStack(spacing: 12) {
                         Button {
-                            player.shuffleQueue()
+                            showLyrics.toggle()
                         } label: {
-                            Label("Shuffle", systemImage: "shuffle")
-                                .font(.subheadline)
+                            Label("Lyrics", systemImage: "quote.bubble")
+                                .font(.caption.weight(.semibold))
                         }
                         .buttonStyle(.bordered)
+                        .tint(showLyrics ? .red : .secondary)
+
+                        Button {
+                            player.enableSmartShuffle()
+                        } label: {
+                            if player.isLoadingSmartShuffle {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Label("Smart", systemImage: "sparkles")
+                                    .font(.caption.weight(.semibold))
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(player.isSmartShuffle ? .red : .secondary)
 
                         Button {
                             showQueue = true
                         } label: {
                             Label("Queue (\(player.queue.count))", systemImage: "list.bullet")
-                                .font(.subheadline)
+                                .font(.caption.weight(.semibold))
                         }
                         .buttonStyle(.bordered)
                     }
 
-                    Spacer(minLength: 8)
+                    Spacer(minLength: 4)
                 } else {
                     ContentUnavailableView("Nothing Playing", systemImage: "music.note")
                 }
@@ -179,15 +217,31 @@ struct NowPlayingSheet: View {
                                 }
                             }
                         }
+                        .onDelete { offsets in
+                            player.removeFromQueue(at: offsets)
+                        }
+                        .onMove { source, destination in
+                            player.moveQueueItems(from: source, to: destination)
+                        }
                     }
                     .navigationTitle("Up Next")
                     .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            EditButton()
+                        }
                         ToolbarItem(placement: .topBarTrailing) {
                             Button("Close") { showQueue = false }
                         }
                     }
                 }
             }
+        }
+    }
+
+    private var repeatIcon: String {
+        switch player.repeatMode {
+        case .off, .all: return "repeat"
+        case .one: return "repeat.1"
         }
     }
 

@@ -51,16 +51,17 @@ public struct LyricsDocument: Equatable, Codable, Sendable {
         self.source = source
     }
 
-    /// Returns the index of the active lyric line for `playbackTime` in O(log n).
-    public func activeLineIndex(at playbackTime: Double) -> Int? {
+    /// Returns the index of the active lyric line for `playbackTime` (plus optional timing `offset`) in O(log n).
+    public func activeLineIndex(at playbackTime: Double, offset: Double = 0) -> Int? {
         guard isSynced, !lines.isEmpty else { return nil }
+        let adjusted = playbackTime + offset
         var low = 0
         var high = lines.count - 1
         var result: Int? = nil
 
         while low <= high {
             let mid = low + (high - low) / 2
-            if lines[mid].startTime <= playbackTime {
+            if lines[mid].startTime <= adjusted {
                 result = mid
                 low = mid + 1
             } else {

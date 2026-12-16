@@ -52,6 +52,61 @@ public enum SearchParser {
         return SearchPage(tracks: tracks, continuation: continuationToken)
     }
 
+    /// Parses YouTube Music `/next` radio (`playlistPanelRenderer`) responses into `[Track]`.
+    public static func parseRadioTracks(from json: [String: Any]) -> [Track] {
+        guard let contents = json["contents"] as? [String: Any],
+              let watchNext = contents["singleColumnMusicWatchNextResultsRenderer"] as? [String: Any],
+              let tabbed = watchNext["tabbedRenderer"] as? [String: Any],
+              let results = tabbed["watchNextTabbedResultsRenderer"] as? [String: Any],
+              let tabs = results["tabs"] as? [[String: Any]],
+              let firstTab = tabs.first?["tabRenderer"] as? [String: Any],
+              let tabContent = firstTab["content"] as? [String: Any],
+              let queueRenderer = tabContent["musicQueueRenderer"] as? [String: Any],
+              let queueContent = queueRenderer["content"] as? [String: Any],
+              let panel = queueContent["playlistPanelRenderer"] as? [String: Any],
+              let items = panel["contents"] as? [[String: Any]]
+        else {
+            return []
+        }
+
+        return items.compactMap { item -> Track? in
+            guard let renderer = item["playlistPanelVideoRenderer"] as? [String: Any],
+                  let videoId = renderer["videoId"] as? String,
+                  !videoId.isEmpty
+            else {
+                return nil
+            }
+
+            let titleRuns = (renderer["title"] as? [String: Any])?["runs"] as? [[String: Any]] ?? []
+            let title = joinText(titleRuns)
+            guard !title.isEmpty else { return nil }
+
+            let bylineRuns = (renderer["longBylineText"] as? [String: Any])?["runs"] as? [[String: Any]]
+                ?? (renderer["shortBylineText"] as? [String: Any])?["runs"] as? [[String: Any]]
+                ?? []
+            let (artist, album, _) = parseSubtitleRuns(bylineRuns)
+
+            let lengthRuns = (renderer["lengthText"] as? [String: Any])?["runs"] as? [[String: Any]] ?? []
+            let duration = parseDuration(joinText(lengthRuns)) ?? 0
+
+            let thumbnails = ((renderer["thumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]]) ?? []
+            let bestThumb = thumbnails.max { (($0["width"] as? Int) ?? 0) < (($1["width"] as? Int) ?? 0) }
+            let artworkURL = (bestThumb?["url"] as? String).flatMap(URL.init(string:))
+
+            let isExplicit = hasExplicitBadge(in: renderer)
+
+            return Track(
+                id: videoId,
+                title: title,
+                artist: artist.isEmpty ? "Unknown Artist" : artist,
+                album: album,
+                durationSeconds: duration,
+                artworkURL: artworkURL,
+                isExplicit: isExplicit
+            )
+        }
+    }
+
     /// Parses a `musicResponsiveListItemRenderer` representing a song into a `Track`.
     public static func parseSongRow(_ renderer: [String: Any]) -> Track? {
         guard let videoId = extractVideoId(from: renderer), !videoId.isEmpty else {

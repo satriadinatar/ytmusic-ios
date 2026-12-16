@@ -30,7 +30,8 @@ public enum LRCParser {
             }
 
             guard !timestamps.isEmpty else { continue }
-            let lyricText = String(trimmed[cursor...]).trimmingCharacters(in: .whitespaces)
+            let rawText = String(trimmed[cursor...]).trimmingCharacters(in: .whitespaces)
+            let lyricText = stripEnhancedWordTags(rawText)
             for ts in timestamps {
                 parsed.append((ts, lyricText))
             }
@@ -63,5 +64,28 @@ public enum LRCParser {
             return nil
         }
         return minutes * 60.0 + seconds
+    }
+
+    /// Removes inline enhanced-LRC word timestamps like `<00:12.34>` while preserving lyric text.
+    private static func stripEnhancedWordTags(_ text: String) -> String {
+        guard text.contains("<") else { return text }
+        var output = ""
+        output.reserveCapacity(text.count)
+        var cursor = text.startIndex
+        while cursor < text.endIndex {
+            if text[cursor] == "<",
+               let close = text[cursor...].firstIndex(of: ">") {
+                let inside = String(text[text.index(after: cursor)..<close])
+                if parseTimestamp(inside) != nil {
+                    cursor = text.index(after: close)
+                    continue
+                }
+            }
+            output.append(text[cursor])
+            cursor = text.index(after: cursor)
+        }
+        return output
+            .replacingOccurrences(of: "  ", with: " ")
+            .trimmingCharacters(in: .whitespaces)
     }
 }

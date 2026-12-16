@@ -43,6 +43,26 @@ struct ContentView: View {
                                     )
                                 }
                                 .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button {
+                                        player.playNextInQueue(track)
+                                    } label: {
+                                        Label("Play Next", systemImage: "text.insert")
+                                    }
+                                    Button {
+                                        player.appendToQueue(track)
+                                    } label: {
+                                        Label("Add to Queue", systemImage: "text.append")
+                                    }
+                                }
+                                .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                                    Button {
+                                        player.playNextInQueue(track)
+                                    } label: {
+                                        Label("Play Next", systemImage: "text.insert")
+                                    }
+                                    .tint(.indigo)
+                                }
                             }
                         }
                     }
@@ -58,7 +78,7 @@ struct ContentView: View {
                 if !player.queue.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
-                            player.shuffleQueue()
+                            player.toggleShuffle()
                         } label: {
                             Label("Shuffle", systemImage: "shuffle")
                         }

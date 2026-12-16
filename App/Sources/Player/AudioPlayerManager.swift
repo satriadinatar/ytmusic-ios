@@ -9,6 +9,7 @@ import YTMCore
 @Observable
 final class AudioPlayerManager {
     let api: InnerTubeClient
+    let lyricsClient: LyricsClient
 
     private let player = AVPlayer()
     private var timeObserver: Any?
@@ -17,7 +18,9 @@ final class AudioPlayerManager {
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
     private var resolveTask: Task<Void, Never>?
+    private var prefetchTask: Task<Void, Never>?
     private var artworkTask: Task<Void, Never>?
+    private var lyricsTask: Task<Void, Never>?
 
     private let artworkCache: NSCache<NSURL, UIImage> = {
         let cache = NSCache<NSURL, UIImage>()
@@ -25,35 +28,55 @@ final class AudioPlayerManager {
         return cache
     }()
 
+    private struct CachedStream {
+        let stream: ResolvedAudioStream
+        let fetchedAt: Date
+    }
+
+    private var prefetchedStreams: [String: CachedStream] = [:]
+    private var prefetchedForTrackId: String? = nil
+
+    private var queueController = QueueController()
     private var activeStream: ResolvedAudioStream?
     private var didAttemptHLSFallback = false
     private var currentArtwork: MPMediaItemArtwork?
 
-    private(set) var queue: [Track] = []
-    private(set) var currentIndex: Int? = nil
     private(set) var isPlaying = false
     private(set) var isLoadingStream = false
+    private(set) var isLoadingSmartShuffle = false
     private(set) var currentTime: Double = 0
     private(set) var duration: Double = 0
     private(set) var errorMessage: String? = nil
 
-    var currentTrack: Track? {
-        guard let idx = currentIndex, queue.indices.contains(idx) else { return nil }
-        return queue[idx]
-    }
+    // Lyrics state (loaded lazily when LyricsView is opened)
+    private(set) var currentLyrics: LyricsDocument? = nil
+    private(set) var currentLyricsTrackId: String? = nil
+    private(set) var isLoadingLyrics = false
+    var lyricsOffset: Double = 0
+
+    var queue: [Track] { queueController.tracks }
+    var currentIndex: Int? { queueController.currentIndex }
+    var currentTrack: Track? { queueController.currentTrack }
+    var isShuffled: Bool { queueController.isShuffled }
+    var isSmartShuffle: Bool { queueController.isSmartShuffle }
+    var repeatMode: RepeatMode { queueController.repeatMode }
 
     var hasNext: Bool {
-        guard let idx = currentIndex else { return false }
-        return idx + 1 < queue.count
+        queueController.nextIndex(manual: true) != nil
     }
 
     var hasPrevious: Bool {
-        guard let idx = currentIndex else { return false }
-        return idx > 0 || currentTime > 3.0
+        queueController.previousIndex() != nil || currentTime > 3.0
     }
 
     init(api: InnerTubeClient = InnerTubeClient()) {
         self.api = api
+        let cacheDir = FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("LyricsCache", isDirectory: true)
+        self.lyricsClient = LyricsClient(cacheDirectory: cacheDir)
+
         player.automaticallyWaitsToMinimizeStalling = true
         configureAudioSession()
         configureRemoteCommands()
@@ -61,27 +84,55 @@ final class AudioPlayerManager {
         observeAudioNotifications()
     }
 
+    // MARK: - Queue Operations
+
     func play(track: Track, in tracks: [Track]) {
-        queue = tracks
-        if let idx = tracks.firstIndex(where: { $0.id == track.id }) {
-            currentIndex = idx
-        } else {
-            queue.insert(track, at: 0)
-            currentIndex = 0
+        var list = tracks
+        if !list.contains(where: { $0.id == track.id }) {
+            list.insert(track, at: 0)
         }
+        queueController.setQueue(list, startingAt: track.id)
         loadAndPlay(track: track)
     }
 
     func playTrack(at index: Int) {
-        guard queue.indices.contains(index) else { return }
-        currentIndex = index
-        loadAndPlay(track: queue[index])
+        guard let track = queueController.select(index: index) else { return }
+        loadAndPlay(track: track)
     }
 
-    func playNext() {
-        guard let idx = currentIndex, idx + 1 < queue.count else { return }
-        currentIndex = idx + 1
-        loadAndPlay(track: queue[idx + 1])
+    func playNextInQueue(_ track: Track) {
+        let wasEmpty = queueController.tracks.isEmpty
+        queueController.playNext(track)
+        if wasEmpty {
+            loadAndPlay(track: track)
+        }
+    }
+
+    func appendToQueue(_ track: Track) {
+        let wasEmpty = queueController.tracks.isEmpty
+        queueController.append(track)
+        if wasEmpty {
+            loadAndPlay(track: track)
+        }
+    }
+
+    func removeFromQueue(at offsets: IndexSet) {
+        for index in offsets.sorted(by: >) {
+            queueController.remove(at: index)
+        }
+    }
+
+    func moveQueueItems(from source: IndexSet, to destination: Int) {
+        for idx in source {
+            queueController.move(from: idx, to: destination)
+        }
+    }
+
+    func playNext(manual: Bool = true) {
+        guard let nextIdx = queueController.nextIndex(manual: manual),
+              let track = queueController.select(index: nextIdx)
+        else { return }
+        loadAndPlay(track: track)
     }
 
     func playPrevious() {
@@ -89,24 +140,41 @@ final class AudioPlayerManager {
             seek(to: 0)
             return
         }
-        guard let idx = currentIndex, idx > 0 else {
+        guard let prevIdx = queueController.previousIndex(),
+              let track = queueController.select(index: prevIdx)
+        else {
             seek(to: 0)
             return
         }
-        currentIndex = idx - 1
-        loadAndPlay(track: queue[idx - 1])
+        loadAndPlay(track: track)
     }
 
-    func shuffleQueue() {
-        guard queue.count > 1 else { return }
-        if let current = currentTrack {
-            let others = queue.filter { $0.id != current.id }
-            let shuffled = DitheredShuffle.shuffle(others, previousArtist: current.artist)
-            queue = [current] + shuffled
-            currentIndex = 0
-        } else {
-            queue = DitheredShuffle.shuffle(queue)
+    func toggleShuffle() {
+        queueController.toggleShuffle()
+        prefetchedForTrackId = nil
+    }
+
+    func enableSmartShuffle() {
+        guard let seed = currentTrack else { return }
+        isLoadingSmartShuffle = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isLoadingSmartShuffle = false }
+            do {
+                let radio = try await self.api.fetchRadioTracks(videoId: seed.id, limit: 15)
+                if !self.queueController.isShuffled {
+                    self.queueController.toggleShuffle()
+                }
+                self.queueController.applySmartShuffle(recommendations: radio, interval: 3)
+                self.prefetchedForTrackId = nil
+            } catch {
+                self.errorMessage = "Smart Shuffle failed: \(error.localizedDescription)"
+            }
         }
+    }
+
+    func cycleRepeatMode() {
+        queueController.cycleRepeatMode()
     }
 
     func togglePlayPause() {
@@ -131,7 +199,34 @@ final class AudioPlayerManager {
         }
     }
 
-    // MARK: - Stream Resolution & Playback
+    // MARK: - Lazy Synced Lyrics
+
+    func loadLyricsForCurrentTrack() {
+        guard let track = currentTrack else {
+            currentLyrics = nil
+            currentLyricsTrackId = nil
+            return
+        }
+        if currentLyricsTrackId == track.id && (currentLyrics != nil || isLoadingLyrics) {
+            return
+        }
+
+        lyricsTask?.cancel()
+        currentLyrics = nil
+        currentLyricsTrackId = track.id
+        lyricsOffset = 0
+        isLoadingLyrics = true
+
+        lyricsTask = Task { [weak self] in
+            guard let self else { return }
+            let doc = await self.lyricsClient.fetchLyrics(for: track)
+            guard !Task.isCancelled, self.currentTrack?.id == track.id else { return }
+            self.currentLyrics = doc
+            self.isLoadingLyrics = false
+        }
+    }
+
+    // MARK: - Stream Resolution, Prefetch & Playback
 
     private func loadAndPlay(track: Track) {
         resolveTask?.cancel()
@@ -145,9 +240,28 @@ final class AudioPlayerManager {
         activeStream = nil
         didAttemptHLSFallback = false
         currentArtwork = nil
+        prefetchedForTrackId = nil
+
+        if currentLyricsTrackId != track.id {
+            currentLyrics = nil
+            currentLyricsTrackId = nil
+            isLoadingLyrics = false
+            lyricsOffset = 0
+        }
 
         updateNowPlayingInfo()
         loadArtworkForLockScreen(url: track.artworkURL, trackId: track.id)
+
+        // Use fresh prefetched stream immediately when available
+        if let cached = prefetchedStreams[track.id],
+           Date().timeIntervalSince(cached.fetchedAt) < 20 * 60 {
+            activeStream = cached.stream
+            if cached.stream.durationSeconds > 0 {
+                duration = cached.stream.durationSeconds
+            }
+            startPlayback(url: cached.stream.primaryURL, userAgent: cached.stream.userAgent)
+            return
+        }
 
         resolveTask = Task { [weak self] in
             guard let self else { return }
@@ -156,6 +270,7 @@ final class AudioPlayerManager {
                 guard !Task.isCancelled else { return }
 
                 self.activeStream = stream
+                self.prefetchedStreams[track.id] = CachedStream(stream: stream, fetchedAt: Date())
                 if stream.durationSeconds > 0 {
                     self.duration = stream.durationSeconds
                 }
@@ -168,6 +283,33 @@ final class AudioPlayerManager {
                 self.isPlaying = false
                 self.errorMessage = error.localizedDescription
                 self.updateNowPlayingInfo()
+            }
+        }
+    }
+
+    private func prefetchUpcomingIfNeeded() {
+        guard let current = currentTrack,
+              duration > 10,
+              prefetchedForTrackId != current.id,
+              (currentTime / duration >= 0.75 || (duration - currentTime) <= 20),
+              let upcoming = queueController.upcomingTrack,
+              upcoming.id != current.id
+        else {
+            return
+        }
+
+        prefetchedForTrackId = current.id
+        if let cached = prefetchedStreams[upcoming.id],
+           Date().timeIntervalSince(cached.fetchedAt) < 20 * 60 {
+            return
+        }
+
+        prefetchTask?.cancel()
+        prefetchTask = Task { [weak self] in
+            guard let self else { return }
+            if let stream = try? await self.api.resolveAudioStream(videoId: upcoming.id),
+               !Task.isCancelled {
+                self.prefetchedStreams[upcoming.id] = CachedStream(stream: stream, fetchedAt: Date())
             }
         }
     }
@@ -259,7 +401,7 @@ final class AudioPlayerManager {
 
         commandCenter.nextTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor in
-                self?.playNext()
+                self?.playNext(manual: true)
             }
             return .success
         }
@@ -283,12 +425,13 @@ final class AudioPlayerManager {
     }
 
     private func observePlaybackTime() {
-        let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             Task { @MainActor in
                 guard let self else { return }
                 if time.seconds.isFinite {
                     self.currentTime = time.seconds
+                    self.prefetchUpcomingIfNeeded()
                 }
             }
         }
@@ -308,8 +451,12 @@ final class AudioPlayerManager {
                       finishedItem === self.player.currentItem
                 else { return }
 
-                if self.hasNext {
-                    self.playNext()
+                if self.repeatMode == .one {
+                    self.seek(to: 0)
+                    self.player.play()
+                    self.isPlaying = true
+                } else if self.queueController.nextIndex(manual: false) != nil {
+                    self.playNext(manual: false)
                 } else {
                     self.isPlaying = false
                     self.updateNowPlayingInfo()
@@ -386,8 +533,7 @@ final class AudioPlayerManager {
                   let image = UIImage(data: data)
             else { return }
 
-            let cost = data.count
-            self.artworkCache.setObject(image, forKey: url as NSURL, cost: cost)
+            self.artworkCache.setObject(image, forKey: url as NSURL, cost: data.count)
             guard self.currentTrack?.id == trackId else { return }
             self.currentArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             self.updateNowPlayingInfo()

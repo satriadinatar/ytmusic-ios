@@ -160,6 +160,65 @@ public actor InnerTubeClient {
         return SearchParser.parseSearchPage(from: json)
     }
 
+    // MARK: - Radio / Smart Shuffle Recommendations (/next)
+
+    /// Fetches recommended radio tracks for `videoId` using YouTube Music's `RDAMVM` automix.
+    public func fetchRadioTracks(videoId: String, limit: Int = 20) async throws -> [Track] {
+        await ensureWebBootstrap()
+
+        guard let url = URL(string: "\(Self.webOrigin)/youtubei/v1/next?prettyPrint=false") else {
+            throw InnerTubeError.invalidURL
+        }
+
+        let body: [String: Any] = [
+            "context": [
+                "client": [
+                    "clientName": "WEB_REMIX",
+                    "clientVersion": webClientVersion,
+                    "platform": "DESKTOP",
+                    "originalUrl": Self.webOrigin,
+                    "visitorData": visitorData,
+                    "hl": "en",
+                    "gl": "US",
+                ],
+                "request": ["useSsl": true],
+                "user": ["lockedSafetyMode": false],
+            ],
+            "playlistId": "RDAMVM\(videoId)",
+            "params": "wAEB8gECeAE%3D",
+            "enablePersistentPlaylistPanel": true,
+            "isAudioOnly": true,
+            "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
+        ]
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(Self.webUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(Self.webOrigin, forHTTPHeaderField: "Origin")
+        request.setValue(Self.webOrigin, forHTTPHeaderField: "X-Origin")
+        request.setValue(Self.webOrigin, forHTTPHeaderField: "Referer")
+        request.setValue("67", forHTTPHeaderField: "X-YouTube-Client-Name")
+        request.setValue(webClientVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
+        request.setValue(Self.consentCookie, forHTTPHeaderField: "Cookie")
+        if !visitorData.isEmpty {
+            request.setValue(visitorData, forHTTPHeaderField: "X-Goog-Visitor-Id")
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, status) = try await transport.send(request)
+        guard (200..<300).contains(status) else {
+            throw InnerTubeError.httpStatus(status, extractAPIErrorMessage(from: data))
+        }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw InnerTubeError.invalidResponse
+        }
+
+        let tracks = SearchParser.parseRadioTracks(from: json)
+        return Array(tracks.filter { $0.id != videoId }.prefix(limit))
+    }
+
     // MARK: - Audio Stream Resolution (visionOS + iOS Producer fallback)
 
     /// Resolves a playable AAC + HLS fallback audio stream for `videoId`.
