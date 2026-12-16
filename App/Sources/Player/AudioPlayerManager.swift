@@ -18,8 +18,11 @@ final class AudioPlayerManager {
     private var timeObserver: Any?
     private var itemStatusObserver: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
+    private var failedToEndObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var lastHandledEndItemID: ObjectIdentifier? = nil
     private var resolveTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
     private static let logger = Logger(subsystem: "com.satriadinatar.ytmios", category: "JstMusic")
@@ -121,6 +124,7 @@ final class AudioPlayerManager {
         self.lyricsClient = LyricsClient(cacheDirectory: cacheDir)
 
         player.automaticallyWaitsToMinimizeStalling = true
+        player.actionAtItemEnd = .none
         configureAudioSession()
         configureRemoteCommands()
         observePlaybackTime()
@@ -311,6 +315,11 @@ final class AudioPlayerManager {
         resolveTask?.cancel()
         artworkTask?.cancel()
         itemStatusObserver = nil
+        lastHandledEndItemID = nil
+
+        // Keep app awake while resolving & buffering the next track in background (TWS / locked screen)
+        beginTransitionBackgroundTask()
+        ensureAudioSessionActive()
 
         errorMessage = nil
         isLoadingStream = true
@@ -415,6 +424,10 @@ final class AudioPlayerManager {
                     if itemSeconds.isFinite && itemSeconds > 0 {
                         self.duration = itemSeconds
                     }
+                    if self.isPlaying && self.player.rate == 0 {
+                        self.player.play()
+                    }
+                    self.endTransitionBackgroundTask()
                     self.updateNowPlayingInfo()
                 case .failed:
                     self.handlePlaybackFailure(error: observedItem.error)
@@ -444,7 +457,30 @@ final class AudioPlayerManager {
         isLoadingStream = false
         isPlaying = false
         errorMessage = error?.localizedDescription ?? "Playback failed."
+        endTransitionBackgroundTask()
         updateNowPlayingInfo()
+    }
+
+    private func beginTransitionBackgroundTask() {
+        endTransitionBackgroundTask()
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "JstMusicTrackTransition") { [weak self] in
+            Task { @MainActor in
+                self?.endTransitionBackgroundTask()
+            }
+        }
+    }
+
+    private func endTransitionBackgroundTask() {
+        if backgroundTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTaskID)
+            backgroundTaskID = .invalid
+        }
+    }
+
+    private func ensureAudioSessionActive() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default)
+        try? session.setActive(true)
     }
 
     // MARK: - Audio Session, Interruptions & Remote Controls
@@ -553,12 +589,75 @@ final class AudioPlayerManager {
     private func observePlaybackTime() {
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self else { return }
                 if time.seconds.isFinite {
                     self.currentTime = time.seconds
                     self.prefetchUpcomingIfNeeded()
+
+                    // Safety net: some progressive AAC streams reach end without posting DidPlayToEndTime
+                    if self.isPlaying,
+                       !self.isLoadingStream,
+                       self.duration > 5,
+                       time.seconds >= self.duration - 0.25,
+                       self.player.timeControlStatus == .paused,
+                       let item = self.player.currentItem {
+                        self.handleTrackDidFinish(finishedItem: item)
+                    }
                 }
+            }
+        }
+    }
+
+    private func handleTrackDidFinish(finishedItem: AVPlayerItem) {
+        let itemID = ObjectIdentifier(finishedItem)
+        guard lastHandledEndItemID != itemID else { return }
+        lastHandledEndItemID = itemID
+
+        Self.logger.info("Track finished, advancing queue (repeat=\(self.repeatMode.rawValue, privacy: .public))")
+
+        if repeatMode == .one {
+            lastHandledEndItemID = nil
+            seek(to: 0)
+            player.play()
+            isPlaying = true
+            updateNowPlayingInfo()
+            return
+        }
+
+        if queueController.nextIndex(manual: false) != nil {
+            playNext(manual: false)
+            return
+        }
+
+        // End of queue with repeat off: auto-fetch YouTube Music Radio so playback continues seamlessly
+        guard let seed = currentTrack else {
+            isPlaying = false
+            updateNowPlayingInfo()
+            return
+        }
+
+        beginTransitionBackgroundTask()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let radio = try await self.api.fetchRadioTracks(videoId: seed.id, limit: 15)
+                let existingIds = Set(self.queueController.tracks.map(\.id))
+                let fresh = radio.filter { !existingIds.contains($0.id) }
+                if !fresh.isEmpty {
+                    for track in fresh {
+                        self.queueController.append(track)
+                    }
+                    self.playNext(manual: false)
+                } else {
+                    self.isPlaying = false
+                    self.endTransitionBackgroundTask()
+                    self.updateNowPlayingInfo()
+                }
+            } catch {
+                self.isPlaying = false
+                self.endTransitionBackgroundTask()
+                self.updateNowPlayingInfo()
             }
         }
     }
@@ -571,21 +670,34 @@ final class AudioPlayerManager {
             object: nil,
             queue: .main
         ) { [weak self] notification in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self,
                       let finishedItem = notification.object as? AVPlayerItem,
                       finishedItem === self.player.currentItem
                 else { return }
+                self.handleTrackDidFinish(finishedItem: finishedItem)
+            }
+        }
 
-                if self.repeatMode == .one {
-                    self.seek(to: 0)
-                    self.player.play()
-                    self.isPlaying = true
-                } else if self.queueController.nextIndex(manual: false) != nil {
-                    self.playNext(manual: false)
+        failedToEndObserver = center.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            MainActor.assumeIsolated {
+                guard let self,
+                      let failedItem = notification.object as? AVPlayerItem,
+                      failedItem === self.player.currentItem
+                else { return }
+
+                let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+                Self.logger.error("AVPlayerItemFailedToPlayToEndTime: \(error?.localizedDescription ?? "unknown", privacy: .public)")
+
+                // If stream cut off right near the end (> 92% played), advance cleanly to next track
+                if self.duration > 10 && self.currentTime >= self.duration * 0.92 {
+                    self.handleTrackDidFinish(finishedItem: failedItem)
                 } else {
-                    self.isPlaying = false
-                    self.updateNowPlayingInfo()
+                    self.handlePlaybackFailure(error: error)
                 }
             }
         }
