@@ -291,7 +291,13 @@ final class AudioPlayerManager {
 
         lyricsTask = Task { [weak self] in
             guard let self else { return }
-            let doc = await self.lyricsClient.fetchLyrics(for: track)
+            var doc = await self.lyricsClient.fetchLyrics(for: track)
+            if doc == nil, !Task.isCancelled {
+                if let ytDoc = await self.api.fetchYouTubeLyrics(videoId: track.id) {
+                    await self.lyricsClient.cacheDocument(ytDoc, videoId: track.id)
+                    doc = ytDoc
+                }
+            }
             guard !Task.isCancelled, self.currentTrack?.id == track.id else { return }
             self.currentLyrics = doc
             self.isLoadingLyrics = false

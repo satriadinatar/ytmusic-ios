@@ -47,7 +47,9 @@ struct HomeView: View {
                     }
                     .safeAreaPadding(.bottom, player.currentTrack == nil ? 0 : 76)
                     .refreshable {
-                        await loadHome()
+                        await Task {
+                            await loadHome(forceRefresh: true)
+                        }.value
                     }
                 }
             }
@@ -142,6 +144,18 @@ struct HomeView: View {
                             .padding(.horizontal)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button {
+                                player.playNextInQueue(track)
+                            } label: {
+                                Label("Play Next", systemImage: "text.insert")
+                            }
+                            Button {
+                                player.appendToQueue(track)
+                            } label: {
+                                Label("Add to Queue", systemImage: "text.append")
+                            }
+                        }
                     }
                 }
             } else {
@@ -223,11 +237,11 @@ struct HomeView: View {
         .frame(width: 144, alignment: .leading)
     }
 
-    private func loadHome() async {
+    private func loadHome(forceRefresh: Bool = false) async {
         isLoading = true
         errorMessage = nil
         do {
-            shelves = try await player.api.fetchHomeFeed()
+            shelves = try await player.api.fetchHomeFeed(forceRefresh: forceRefresh)
         } catch {
             errorMessage = error.localizedDescription
         }

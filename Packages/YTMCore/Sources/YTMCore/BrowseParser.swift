@@ -218,16 +218,17 @@ public enum BrowseParser {
             if let watch = nav["watchEndpoint"] as? [String: Any],
                let videoId = watch["videoId"] as? String,
                !videoId.isEmpty {
+                let cleanArtist = cleanArtistSubtitle(subtitle)
                 let track = Track(
                     id: videoId,
                     title: title,
-                    artist: subtitle.isEmpty ? "Unknown Artist" : subtitle,
+                    artist: cleanArtist.isEmpty ? "Unknown Artist" : cleanArtist,
                     artworkURL: artworkURL
                 )
                 return BrowseCard(
                     id: videoId,
                     title: title,
-                    subtitle: subtitle,
+                    subtitle: cleanArtist,
                     artworkURL: artworkURL,
                     kind: .song(track)
                 )
@@ -314,6 +315,24 @@ public enum BrowseParser {
             return runs.compactMap { $0["text"] as? String }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return (dict["simpleText"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    /// Removes YouTube Music noise tokens like `"Song"`, `"Video"`, `"5.8M views"`, `"1.2K plays"` from subtitles.
+    public static func cleanArtistSubtitle(_ raw: String) -> String {
+        let ignoredLabels: Set<String> = ["song", "video", "single", "album", "ep", "podcast", "episode"]
+        let parts = raw
+            .replacingOccurrences(of: "·", with: "•")
+            .split(separator: "•")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { part in
+                let lower = part.lowercased()
+                if lower.isEmpty || ignoredLabels.contains(lower) { return false }
+                if lower.hasSuffix(" views") || lower.hasSuffix(" plays") || lower.hasSuffix(" listeners") {
+                    return false
+                }
+                return true
+            }
+        return parts.joined(separator: " • ")
     }
 
     private static func extractBestThumbnail(from renderer: [String: Any]) -> URL? {

@@ -198,6 +198,13 @@ private final class CapturingTransport: HTTPTransport, @unchecked Sendable {
     #expect(playlists[1].title == "Commute Chill")
 }
 
+@Test func cleanArtistSubtitleStripsYouTubeMusicNoise() {
+    #expect(BrowseParser.cleanArtistSubtitle("Song • Rex Orange County") == "Rex Orange County")
+    #expect(BrowseParser.cleanArtistSubtitle("Symphony Worship • 5.8M views") == "Symphony Worship")
+    #expect(BrowseParser.cleanArtistSubtitle("Laleilmanino, Diskoria & Eva Celia • 83M views") == "Laleilmanino, Diskoria & Eva Celia")
+    #expect(BrowseParser.cleanArtistSubtitle("Video • Tulus • 12M plays") == "Tulus")
+}
+
 @Test func liveHomeFeedSmokeTest() async throws {
     guard ProcessInfo.processInfo.environment["YTM_LIVE_TESTS"] == "1" else {
         return

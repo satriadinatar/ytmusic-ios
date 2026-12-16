@@ -165,13 +165,13 @@ final class QueueAndLyricsTests: XCTestCase {
         XCTAssertEqual(first?.source, "LRCLib")
         XCTAssertEqual(first?.lines.count, 2)
         let callsAfterFirst = await transport.totalCalls()
-        XCTAssertEqual(callsAfterFirst, 1)
+        XCTAssertEqual(callsAfterFirst, 2) // Unison (404) -> LRCLib (/api/get)
 
         // Second fetch must hit disk cache with zero network requests
         let second = await client.fetchLyrics(for: track)
         XCTAssertEqual(second, first)
         let callsAfterSecond = await transport.totalCalls()
-        XCTAssertEqual(callsAfterSecond, 1)
+        XCTAssertEqual(callsAfterSecond, callsAfterFirst)
     }
 
     func testLiveRadioAndLRCLibWhenEnabled() async throws {

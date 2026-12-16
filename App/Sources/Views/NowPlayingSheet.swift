@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 import YTMCore
 
@@ -34,7 +35,7 @@ struct NowPlayingSheet: View {
                     if let track = player.currentTrack {
                         if showLyrics {
                             LyricsView()
-                                .frame(maxHeight: 340)
+                                .frame(maxHeight: 350)
                         } else {
                             Spacer(minLength: 4)
 
@@ -194,7 +195,7 @@ struct NowPlayingSheet: View {
                                 .padding(.horizontal)
                         }
 
-                        // Bottom action pills
+                        // Bottom action dock: Lyrics, Smart Shuffle, AirPlay/Bluetooth Route, Queue
                         HStack(spacing: 10) {
                             Button {
                                 withAnimation(.easeInOut(duration: 0.22)) {
@@ -235,6 +236,10 @@ struct NowPlayingSheet: View {
                                 .foregroundStyle(.white)
                             }
                             .buttonStyle(.plain)
+
+                            AudioRoutePickerButton()
+                                .frame(width: 34, height: 34)
+                                .background(Color.white.opacity(0.12), in: Circle())
 
                             Button {
                                 showQueue = true
@@ -289,49 +294,10 @@ struct NowPlayingSheet: View {
             }
             .toolbarBackground(.hidden, for: .navigationBar)
             .sheet(isPresented: $showQueue) {
-                NavigationStack {
-                    List {
-                        ForEach(Array(player.queue.enumerated()), id: \.element.id) { index, item in
-                            Button {
-                                player.playTrack(at: index)
-                                showQueue = false
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.title)
-                                            .font(.body.weight(player.currentIndex == index ? .bold : .regular))
-                                            .foregroundStyle(player.currentIndex == index ? Color.blue : Color.primary)
-                                            .lineLimit(1)
-                                        Text(item.artist)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    if player.currentIndex == index {
-                                        Image(systemName: "waveform")
-                                            .foregroundStyle(.blue)
-                                    }
-                                }
-                            }
-                        }
-                        .onDelete { offsets in
-                            player.removeFromQueue(at: offsets)
-                        }
-                        .onMove { source, destination in
-                            player.moveQueueItems(from: source, to: destination)
-                        }
-                    }
-                    .navigationTitle("Up Next")
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            EditButton()
-                        }
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Close") { showQueue = false }
-                        }
-                    }
-                }
+                UpNextQueueSheet(onSelectTrack: { index in
+                    player.playTrack(at: index)
+                    showQueue = false
+                })
             }
         }
     }
@@ -349,5 +315,115 @@ struct NowPlayingSheet: View {
         let mins = total / 60
         let secs = total % 60
         return String(format: "%d:%02d", mins, secs)
+    }
+}
+
+/// Native iOS AirPlay / Bluetooth output picker (`AVRoutePickerView`).
+private struct AudioRoutePickerButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.tintColor = .white
+        picker.activeTintColor = .systemBlue
+        picker.prioritizesVideoDevices = false
+        return picker
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+/// Dedicated, polished Up Next sheet with artwork thumbnails, crisp gray subtitles, and active highlight.
+private struct UpNextQueueSheet: View {
+    @Environment(AudioPlayerManager.self) private var player
+    @Environment(\.dismiss) private var dismiss
+
+    let onSelectTrack: (Int) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(Array(player.queue.enumerated()), id: \.element.id) { index, item in
+                    let isCurrent = player.currentIndex == index
+                    Button {
+                        onSelectTrack(index)
+                    } label: {
+                        HStack(spacing: 12) {
+                            AsyncImage(url: item.artworkURL) { phase in
+                                switch phase {
+                                case .success(let image):
+                                    image
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fill)
+                                default:
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(Color.white.opacity(0.10))
+                                        .overlay {
+                                            Image(systemName: "music.note")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                }
+                            }
+                            .frame(width: 46, height: 46)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.title)
+                                    .font(.body.weight(isCurrent ? .semibold : .regular))
+                                    .foregroundStyle(isCurrent ? Color.blue : Color.primary)
+                                    .lineLimit(1)
+                                Text(item.artist)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+
+                            Spacer(minLength: 8)
+
+                            if isCurrent {
+                                Image(systemName: "waveform")
+                                    .foregroundStyle(.blue)
+                                    .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
+                            } else if item.durationSeconds > 0 {
+                                Text(formatDuration(item.durationSeconds))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 3)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(
+                        isCurrent
+                            ? Color.blue.opacity(0.14)
+                            : Color(red: 0.08, green: 0.08, blue: 0.10)
+                    )
+                }
+                .onDelete { offsets in
+                    player.removeFromQueue(at: offsets)
+                }
+                .onMove { source, destination in
+                    player.moveQueueItems(from: source, to: destination)
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(Color(red: 0.05, green: 0.05, blue: 0.07).ignoresSafeArea())
+            .navigationTitle("Up Next")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    EditButton()
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func formatDuration(_ seconds: Double) -> String {
+        let total = Int(seconds)
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
 }

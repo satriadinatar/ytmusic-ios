@@ -55,8 +55,20 @@ public actor LyricsClient {
         }
 
         let cleanTitle = Self.cleanTrackTitle(track.title)
-        let primaryArtist = Self.primaryArtistName(track.artist)
+        let primaryArtist = Self.primaryArtistName(BrowseParser.cleanArtistSubtitle(track.artist))
 
+        // 1. Unison (keyed by videoId — matches ytm-rs, supports rich/word/line synced & plain)
+        if let unison = await fetchFromUnison(
+            videoId: track.id,
+            title: cleanTitle,
+            artist: primaryArtist,
+            duration: track.durationSeconds
+        ) {
+            cache?.save(unison, videoId: track.id)
+            return unison
+        }
+
+        // 2. LRCLib (/api/get + /api/search)
         if let lrcLib = await fetchFromLRCLib(
             title: cleanTitle,
             artist: primaryArtist,
@@ -66,16 +78,12 @@ public actor LyricsClient {
             return lrcLib
         }
 
-        if let unison = await fetchFromUnison(
-            title: cleanTitle,
-            artist: primaryArtist,
-            duration: track.durationSeconds
-        ) {
-            cache?.save(unison, videoId: track.id)
-            return unison
-        }
-
         return nil
+    }
+
+    /// Saves a fallback `LyricsDocument` (e.g. from YouTube Music's own Lyrics tab) to disk cache.
+    public func cacheDocument(_ doc: LyricsDocument, videoId: String) {
+        cache?.save(doc, videoId: videoId)
     }
 
     // MARK: - Providers
@@ -156,15 +164,14 @@ public actor LyricsClient {
         return nil
     }
 
-    private func fetchFromUnison(title: String, artist: String, duration: Double) async -> LyricsDocument? {
+    private func fetchFromUnison(videoId: String, title: String, artist: String, duration: Double) async -> LyricsDocument? {
         var components = URLComponents(string: "https://unison.betterlyrics.org/lyrics")
-        var items = [
+        let items = [
+            URLQueryItem(name: "v", value: videoId),
             URLQueryItem(name: "song", value: title),
             URLQueryItem(name: "artist", value: artist),
+            URLQueryItem(name: "duration", value: String(Int(duration.rounded()))),
         ]
-        if duration > 0 {
-            items.append(URLQueryItem(name: "duration", value: String(Int(duration.rounded()))))
-        }
         components?.queryItems = items
 
         guard let url = components?.url else { return nil }
@@ -179,24 +186,82 @@ public actor LyricsClient {
             return nil
         }
 
+        // ytm-rs Unison format: { "data": { "format": "lrc"|"ttml"|"plain", "lyrics": "..." } }
+        if let payload = json["data"] as? [String: Any],
+           let format = payload["format"] as? String,
+           let text = payload["lyrics"] as? String,
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            switch format.lowercased() {
+            case "lrc":
+                return LRCParser.parse(text, source: "Unison")
+            case "ttml":
+                if let ttmlDoc = Self.parseTTML(text, source: "Unison") {
+                    return ttmlDoc
+                }
+            case "plain":
+                return LRCParser.parse(text, source: "Unison")
+            default:
+                break
+            }
+        }
+
         if let lrc = json["lrc"] as? String, !lrc.isEmpty {
             return LRCParser.parse(lrc, source: "Unison")
         }
         if let synced = json["syncedLyrics"] as? String, !synced.isEmpty {
             return LRCParser.parse(synced, source: "Unison")
         }
-        if let rawLines = json["lines"] as? [[String: Any]] {
-            let parsedLines: [LyricLine] = rawLines.enumerated().compactMap { idx, item in
-                guard let text = item["words"] as? String ?? item["text"] as? String else { return nil }
-                let startMs = StreamFormatSelector.doubleValue(item["startTimeMs"]) ?? 0
-                return LyricLine(id: idx, startTime: startMs / 1000.0, text: text)
-            }
-            if !parsedLines.isEmpty {
-                let hasTimestamps = parsedLines.contains { $0.startTime > 0 }
-                return LyricsDocument(lines: parsedLines, isSynced: hasTimestamps, source: "Unison")
-            }
-        }
         return nil
+    }
+
+    /// Lightweight TTML `<p begin="...">...</p>` parser for Unison synced lyrics.
+    public static func parseTTML(_ xml: String, source: String = "Unison") -> LyricsDocument? {
+        guard let regex = try? NSRegularExpression(
+            pattern: #"<p\b[^>]*\bbegin="([^"]+)"[^>]*>([\s\S]*?)</p>"#,
+            options: [.caseInsensitive]
+        ) else { return nil }
+
+        let ns = xml as NSString
+        let matches = regex.matches(in: xml, range: NSRange(location: 0, length: ns.length))
+        var lines: [LyricLine] = []
+
+        for match in matches {
+            let beginStr = ns.substring(with: match.range(at: 1))
+            let rawInner = ns.substring(with: match.range(at: 2))
+            // Strip nested <span> tags and decode basic XML entities
+            let stripped = rawInner
+                .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: "&apos;", with: "'")
+                .replacingOccurrences(of: "&#39;", with: "'")
+                .replacingOccurrences(of: "&quot;", with: "\"")
+                .replacingOccurrences(of: "&lt;", with: "<")
+                .replacingOccurrences(of: "&gt;", with: ">")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            guard !stripped.isEmpty, let start = parseTTMLTimestamp(beginStr) else { continue }
+            lines.append(LyricLine(id: lines.count, startTime: start, text: stripped))
+        }
+
+        guard !lines.isEmpty else { return nil }
+        return LyricsDocument(lines: lines, isSynced: true, source: source)
+    }
+
+    private static func parseTTMLTimestamp(_ raw: String) -> Double? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasSuffix("s"), let secs = Double(trimmed.dropLast()) {
+            return secs
+        }
+        let parts = trimmed.split(separator: ":")
+        if parts.count == 3,
+           let h = Double(parts[0]), let m = Double(parts[1]), let s = Double(parts[2]) {
+            return h * 3600 + m * 60 + s
+        }
+        if parts.count == 2,
+           let m = Double(parts[0]), let s = Double(parts[1]) {
+            return m * 60 + s
+        }
+        return Double(trimmed)
     }
 
     // MARK: - Title / Artist Normalization

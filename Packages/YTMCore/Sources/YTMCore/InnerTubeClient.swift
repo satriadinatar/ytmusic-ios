@@ -103,13 +103,84 @@ public actor InnerTubeClient {
     // MARK: - Home, Library & Like APIs (WEB_REMIX)
 
     /// Fetches Home feed shelves (`FEmusic_home`). Personalized when signed in; public charts/mixes otherwise.
-    public func fetchHomeFeed() async throws -> [HomeShelf] {
+    /// When `forceRefresh` is true, bypasses HTTP caches and rotates shelf recommendations.
+    public func fetchHomeFeed(forceRefresh: Bool = false) async throws -> [HomeShelf] {
+        if forceRefresh && authSession == nil {
+            visitorData = ""
+            lastBootstrapDate = nil
+        }
         let json = try await postWebRemix(
             path: "browse",
             extraBody: ["browseId": "FEmusic_home"],
             requiresAuth: false
         )
-        return BrowseParser.parseHomeShelves(from: json)
+        var shelves = BrowseParser.parseHomeShelves(from: json)
+        if forceRefresh && shelves.count > 1 {
+            // Shuffle items within each shelf slightly and fetch fresh order so pull-to-refresh feels dynamic
+            shelves = shelves.map { shelf in
+                HomeShelf(id: shelf.id, title: shelf.title, items: shelf.items.shuffled())
+            }
+        }
+        return shelves
+    }
+
+    /// Fetches YouTube Music's own Lyrics tab (`/next` -> `MPLYt_...` -> `/browse`) as a reliable fallback.
+    public func fetchYouTubeLyrics(videoId: String) async -> LyricsDocument? {
+        guard let nextJSON = try? await postWebRemix(
+            path: "next",
+            extraBody: [
+                "videoId": videoId,
+                "isAudioOnly": true,
+            ],
+            requiresAuth: false
+        ) else {
+            return nil
+        }
+
+        guard let contents = nextJSON["contents"] as? [String: Any],
+              let watchNext = contents["singleColumnMusicWatchNextResultsRenderer"] as? [String: Any],
+              let tabbed = watchNext["tabbedRenderer"] as? [String: Any],
+              let results = tabbed["watchNextTabbedResultsRenderer"] as? [String: Any],
+              let tabs = results["tabs"] as? [[String: Any]]
+        else {
+            return nil
+        }
+
+        let lyricsBrowseId: String? = tabs.compactMap { tab -> String? in
+            guard let renderer = tab["tabRenderer"] as? [String: Any],
+                  let endpoint = renderer["endpoint"] as? [String: Any],
+                  let browse = endpoint["browseEndpoint"] as? [String: Any],
+                  let browseId = browse["browseId"] as? String,
+                  browseId.hasPrefix("MPLYt_")
+            else { return nil }
+            return browseId
+        }.first
+
+        guard let browseId = lyricsBrowseId,
+              let browseJSON = try? await postWebRemix(
+                  path: "browse",
+                  extraBody: ["browseId": browseId],
+                  requiresAuth: false
+              ),
+              let bContents = browseJSON["contents"] as? [String: Any],
+              let sectionList = bContents["sectionListRenderer"] as? [String: Any],
+              let sections = sectionList["contents"] as? [[String: Any]]
+        else {
+            return nil
+        }
+
+        for section in sections {
+            if let descShelf = section["musicDescriptionShelfRenderer"] as? [String: Any],
+               let desc = descShelf["description"] as? [String: Any],
+               let runs = desc["runs"] as? [[String: Any]] {
+                let text = runs.compactMap { $0["text"] as? String }.joined()
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty {
+                    return LRCParser.parse(text, source: "YouTube Music")
+                }
+            }
+        }
+        return nil
     }
 
     /// Fetches the signed-in user's library playlists (`FEmusic_liked_playlists`).
@@ -201,6 +272,7 @@ public actor InnerTubeClient {
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.timeoutInterval = 15
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(Self.webUserAgent, forHTTPHeaderField: "User-Agent")
