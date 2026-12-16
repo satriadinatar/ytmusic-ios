@@ -84,6 +84,36 @@ final class AudioPlayerManager {
         observeAudioNotifications()
     }
 
+    func loadPreviewStateIfNeeded() -> String? {
+        guard let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--ci-screen=") }) else {
+            return nil
+        }
+        let screen = String(arg.dropFirst("--ci-screen=".count))
+        let demoTracks = [
+            Track(id: "demo-1", title: "Get Lucky", artist: "Daft Punk, Pharrell Williams", album: "Random Access Memories", durationSeconds: 248, isExplicit: false),
+            Track(id: "demo-2", title: "Instant Crush", artist: "Daft Punk, Julian Casablancas", album: "Random Access Memories", durationSeconds: 337, isExplicit: false),
+            Track(id: "demo-3", title: "Blinding Lights", artist: "The Weeknd", album: "After Hours", durationSeconds: 200, isExplicit: false),
+            Track(id: "demo-4", title: "Starboy", artist: "The Weeknd, Daft Punk", album: "Starboy", durationSeconds: 230, isExplicit: true),
+            Track(id: "demo-5", title: "Midnight City", artist: "M83", album: "Hurry Up, We're Dreaming", durationSeconds: 243, isExplicit: false),
+        ]
+        queueController.setQueue(demoTracks, startingAt: "demo-1")
+        currentTime = 64
+        duration = 248
+        isPlaying = true
+        currentLyricsTrackId = "demo-1"
+        currentLyrics = LRCParser.parse("""
+        [00:45.00]Like the legend of the phoenix
+        [00:52.00]All ends with beginnings
+        [00:58.00]What keeps the planet spinning
+        [01:02.00]The force from the beginning
+        [01:10.00]We've come too far to give up who we are
+        [01:18.00]So let's raise the bar and our cups to the stars
+        [01:26.00]She's up all night 'til the sun
+        [01:30.00]I'm up all night to get some
+        """, source: "LRCLib")
+        return screen
+    }
+
     // MARK: - Queue Operations
 
     func play(track: Track, in tracks: [Track]) {

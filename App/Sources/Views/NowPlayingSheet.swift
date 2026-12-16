@@ -8,7 +8,11 @@ struct NowPlayingSheet: View {
     @State private var isScrubbing = false
     @State private var scrubTime: Double = 0
     @State private var showQueue = false
-    @State private var showLyrics = false
+    @State private var showLyrics: Bool
+
+    init(initialShowLyrics: Bool = false) {
+        _showLyrics = State(initialValue: initialShowLyrics)
+    }
 
     var body: some View {
         NavigationStack {

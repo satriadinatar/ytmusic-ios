@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var isSearching = false
     @State private var searchError: String? = nil
     @State private var showNowPlaying = false
+    @State private var startSheetWithLyrics = false
 
     var body: some View {
         NavigationStack {
@@ -87,11 +88,25 @@ struct ContentView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 MiniPlayerBar {
+                    startSheetWithLyrics = false
                     showNowPlaying = true
                 }
             }
             .sheet(isPresented: $showNowPlaying) {
-                NowPlayingSheet()
+                NowPlayingSheet(initialShowLyrics: startSheetWithLyrics)
+            }
+            .onAppear {
+                if let screen = player.loadPreviewStateIfNeeded() {
+                    results = player.queue
+                    searchQuery = "Daft Punk"
+                    if screen == "nowplaying" {
+                        startSheetWithLyrics = false
+                        showNowPlaying = true
+                    } else if screen == "lyrics" {
+                        startSheetWithLyrics = true
+                        showNowPlaying = true
+                    }
+                }
             }
         }
     }

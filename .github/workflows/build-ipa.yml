@@ -64,3 +64,73 @@ jobs:
           name: YTMiOS-unsigned-ipa
           path: App/build/YTMiOS.ipa
           retention-days: 14
+
+  simulator-screenshots:
+    name: Capture iOS Simulator Screenshots (macOS)
+    needs: test-core
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: App
+        run: xcodegen generate
+
+      - name: Boot iOS Simulator and build app
+        working-directory: App
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)["devices"]
+          for runtime in sorted(data.keys(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for dev in data[runtime]:
+                  if dev.get("isAvailable") and "iPhone" in dev.get("name", ""):
+                      print(dev["udid"])
+                      sys.exit(0)
+          sys.exit(1)
+          ')
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+          echo "Using Simulator UDID: $UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time "9:41" --batteryState charged --batteryLevel 100 || true
+
+          xcodebuild \
+            -project YTMiOS.xcodeproj \
+            -scheme YTMiOS \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "id=$UDID" \
+            -derivedDataPath "$PWD/build/sim" \
+            build \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Capture UI screenshots
+        working-directory: App
+        run: |
+          mkdir -p build/screenshots
+          APP_PATH="$PWD/build/sim/Build/Products/Debug-iphonesimulator/YTMiOS.app"
+          BUNDLE_ID="com.satriadinatar.ytmios"
+          xcrun simctl install "$SIM_UDID" "$APP_PATH"
+
+          for pair in "search:01-search.png" "nowplaying:02-now-playing.png" "lyrics:03-lyrics.png"; do
+            screen="${pair%%:*}"
+            file="${pair##*:}"
+            xcrun simctl terminate "$SIM_UDID" "$BUNDLE_ID" 2>/dev/null || true
+            xcrun simctl launch "$SIM_UDID" "$BUNDLE_ID" "--ci-screen=$screen"
+            sleep 4
+            xcrun simctl io "$SIM_UDID" screenshot "build/screenshots/$file"
+          done
+          ls -lh build/screenshots
+
+      - name: Upload Simulator screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: YTMiOS-simulator-screenshots
+          path: App/build/screenshots/*.png
+          retention-days: 14
