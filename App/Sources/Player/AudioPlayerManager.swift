@@ -12,6 +12,7 @@ import YTMCore
 final class AudioPlayerManager {
     let api: InnerTubeClient
     let lyricsClient: LyricsClient
+    var offlineAudioLookup: ((String) -> URL?)? = nil
 
     private let player = AVPlayer()
     private var timeObserver: Any?
@@ -330,7 +331,14 @@ final class AudioPlayerManager {
         updateNowPlayingInfo()
         loadArtworkForLockScreen(url: track.artworkURL, trackId: track.id)
 
-        // Use fresh prefetched stream immediately when available
+        // 1. Offline-first: play local cached `.m4a` instantaneously with zero network usage
+        if let localURL = offlineAudioLookup?(track.id) {
+            Self.logger.info("Playing offline cached track \(track.id, privacy: .public)")
+            startPlayback(url: localURL, userAgent: InnerTubeClient.webUserAgent)
+            return
+        }
+
+        // 2. Use fresh prefetched stream immediately when available
         if let cached = prefetchedStreams[track.id],
            Date().timeIntervalSince(cached.fetchedAt) < 20 * 60 {
             activeStream = cached.stream

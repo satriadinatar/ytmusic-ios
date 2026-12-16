@@ -82,6 +82,7 @@ struct ContentView: View {
 
 private struct SearchTabView: View {
     @Environment(AudioPlayerManager.self) private var player
+    @Environment(DownloadManager.self) private var downloads
 
     @State private var searchQuery = ""
     @State private var results: [Track] = []
@@ -131,6 +132,19 @@ private struct SearchTabView: View {
                                         player.appendToQueue(track)
                                     } label: {
                                         Label("Add to Queue", systemImage: "text.append")
+                                    }
+                                    if downloads.isDownloaded(track.id) {
+                                        Button(role: .destructive) {
+                                            downloads.remove(videoId: track.id)
+                                        } label: {
+                                            Label("Remove Download", systemImage: "trash")
+                                        }
+                                    } else {
+                                        Button {
+                                            downloads.download(track: track)
+                                        } label: {
+                                            Label("Download for Offline", systemImage: "arrow.down.circle")
+                                        }
                                     }
                                 }
                                 .swipeActions(edge: .leading, allowsFullSwipe: true) {

@@ -5,6 +5,7 @@ import YTMCore
 struct LibraryView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(AuthManager.self) private var auth
+    @Environment(DownloadManager.self) private var downloads
 
     let onRequestSignIn: () -> Void
 
@@ -23,6 +24,29 @@ struct LibraryView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List {
+                        Section("Offline") {
+                            NavigationLink {
+                                DownloadsView()
+                            } label: {
+                                Label {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Downloads")
+                                            .font(.body.weight(.semibold))
+                                        Text(
+                                            downloads.downloadedTracks.isEmpty
+                                                ? "Save songs for airplane & commute mode"
+                                                : "\(downloads.downloadedTracks.count) songs • \(downloads.totalSizeFormatted)"
+                                        )
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    }
+                                } icon: {
+                                    Image(systemName: "arrow.down.circle.fill")
+                                        .foregroundStyle(.blue)
+                                }
+                            }
+                        }
+
                         Section("Collection") {
                             NavigationLink(value: PlaylistDetailView.Source.likedSongs) {
                                 Label {
@@ -145,20 +169,56 @@ struct LibraryView: View {
     }
 
     private var signedOutView: some View {
-        ContentUnavailableView {
-            Label("Your YouTube Music Library", systemImage: "music.note.house")
-        } description: {
-            Text("Sign in with Google to access Liked Songs, History, and your playlists. Your cookies are stored locally in iOS Keychain.")
-        } actions: {
-            Button {
-                onRequestSignIn()
-            } label: {
-                Label("Sign in with Google", systemImage: "person.crop.circle.badge.plus")
-                    .padding(.horizontal, 8)
+        List {
+            Section("Offline") {
+                NavigationLink {
+                    DownloadsView()
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Downloads")
+                                .font(.body.weight(.semibold))
+                            Text(
+                                downloads.downloadedTracks.isEmpty
+                                    ? "Save songs for airplane & commute mode"
+                                    : "\(downloads.downloadedTracks.count) songs • \(downloads.totalSizeFormatted)"
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .foregroundStyle(.blue)
+                    }
+                }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.blue)
+
+            Section {
+                VStack(spacing: 12) {
+                    Image(systemName: "music.note.house")
+                        .font(.system(size: 38))
+                        .foregroundStyle(.blue)
+                    Text("Your YouTube Music Library")
+                        .font(.headline)
+                    Text("Sign in with Google to access Liked Songs, History, and your playlists. Your cookies are stored locally in iOS Keychain.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button {
+                        onRequestSignIn()
+                    } label: {
+                        Label("Sign in with Google", systemImage: "person.crop.circle.badge.plus")
+                            .padding(.horizontal, 8)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.blue)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+            }
         }
+        .listStyle(.insetGrouped)
+        .safeAreaPadding(.bottom, player.currentTrack == nil ? 0 : 76)
     }
 
     private func loadLibrary() async {

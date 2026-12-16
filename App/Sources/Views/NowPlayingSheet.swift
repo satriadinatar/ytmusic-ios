@@ -4,6 +4,7 @@ import YTMCore
 
 struct NowPlayingSheet: View {
     @Environment(AudioPlayerManager.self) private var player
+    @Environment(DownloadManager.self) private var downloads
     @Environment(\.dismiss) private var dismiss
 
     @State private var isScrubbing = false
@@ -261,7 +262,7 @@ struct NowPlayingSheet: View {
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Menu {
                         if player.sleepTimerEndDate != nil {
                             Button(role: .destructive) {
@@ -280,6 +281,30 @@ struct NowPlayingSheet: View {
                             .foregroundStyle(player.sleepTimerEndDate != nil ? Color.blue : Color.white.opacity(0.8))
                     }
                     .accessibilityLabel("Sleep Timer")
+
+                    if let track = player.currentTrack {
+                        if downloads.isDownloading(track.id) {
+                            ProgressView()
+                                .tint(.white)
+                                .controlSize(.small)
+                        } else if downloads.isDownloaded(track.id) {
+                            Button {
+                                downloads.remove(videoId: track.id)
+                            } label: {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .foregroundStyle(.blue)
+                            }
+                            .accessibilityLabel("Remove Offline Download")
+                        } else {
+                            Button {
+                                downloads.download(track: track)
+                            } label: {
+                                Image(systemName: "arrow.down.circle")
+                                    .foregroundStyle(.white.opacity(0.8))
+                            }
+                            .accessibilityLabel("Download for Offline")
+                        }
+                    }
                 }
 
                 ToolbarItem(placement: .topBarTrailing) {

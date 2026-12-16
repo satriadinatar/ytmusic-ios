@@ -5,6 +5,7 @@ import YTMCore
 struct HomeView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(AuthManager.self) private var auth
+    @Environment(DownloadManager.self) private var downloads
 
     let onRequestSignIn: () -> Void
 
@@ -154,6 +155,19 @@ struct HomeView: View {
                                 player.appendToQueue(track)
                             } label: {
                                 Label("Add to Queue", systemImage: "text.append")
+                            }
+                            if downloads.isDownloaded(track.id) {
+                                Button(role: .destructive) {
+                                    downloads.remove(videoId: track.id)
+                                } label: {
+                                    Label("Remove Download", systemImage: "trash")
+                                }
+                            } else {
+                                Button {
+                                    downloads.download(track: track)
+                                } label: {
+                                    Label("Download for Offline", systemImage: "arrow.down.circle")
+                                }
                             }
                         }
                     }
