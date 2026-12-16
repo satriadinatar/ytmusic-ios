@@ -21,7 +21,7 @@ struct LyricsView: View {
                                     let isActive = doc.isSynced && activeIndex == line.id
                                     Text(line.text.isEmpty ? "♪" : line.text)
                                         .font(isActive ? .title3.weight(.bold) : .body.weight(.medium))
-                                        .foregroundStyle(isActive ? .primary : .secondary.opacity(doc.isSynced ? 0.55 : 0.9))
+                                        .foregroundStyle(isActive ? Color.primary : Color.secondary.opacity(doc.isSynced ? 0.55 : 0.9))
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .padding(.vertical, 2)
                                         .id(line.id)

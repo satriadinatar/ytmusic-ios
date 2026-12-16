@@ -96,7 +96,7 @@ struct NowPlayingSheet: View {
                         } label: {
                             Image(systemName: "shuffle")
                                 .font(.body.weight(.semibold))
-                                .foregroundStyle(player.isShuffled ? .red : .secondary)
+                                .foregroundStyle(player.isShuffled ? Color.red : Color.secondary)
                         }
 
                         Button {
@@ -133,7 +133,7 @@ struct NowPlayingSheet: View {
                         } label: {
                             Image(systemName: repeatIcon)
                                 .font(.body.weight(.semibold))
-                                .foregroundStyle(player.repeatMode == .off ? .secondary : .red)
+                                .foregroundStyle(player.repeatMode == .off ? Color.secondary : Color.red)
                         }
                     }
                     .foregroundStyle(.primary)
@@ -155,7 +155,7 @@ struct NowPlayingSheet: View {
                                 .font(.caption.weight(.semibold))
                         }
                         .buttonStyle(.bordered)
-                        .tint(showLyrics ? .red : .secondary)
+                        .tint(showLyrics ? Color.red : Color.secondary)
 
                         Button {
                             player.enableSmartShuffle()
@@ -169,7 +169,7 @@ struct NowPlayingSheet: View {
                             }
                         }
                         .buttonStyle(.bordered)
-                        .tint(player.isSmartShuffle ? .red : .secondary)
+                        .tint(player.isSmartShuffle ? Color.red : Color.secondary)
 
                         Button {
                             showQueue = true
