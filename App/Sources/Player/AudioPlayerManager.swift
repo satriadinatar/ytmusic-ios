@@ -50,7 +50,12 @@ final class AudioPlayerManager {
     private var prefetchedStreams: [String: CachedStream] = [:]
     private var prefetchedForTrackId: String? = nil
 
-    private var queueController = QueueController()
+    private static let historyKey = "jstmusic_recent_plays"
+    private var queueController = QueueController(
+        recentlyPlayed: UserDefaults.standard.stringArray(forKey: AudioPlayerManager.historyKey) ?? []
+    )
+    private var smartTask: Task<Void, Never>?
+    private var smartUnavailable = false
     private var activeStream: ResolvedAudioStream?
     private var expectedTrackDuration: Double = 0
     private var didAttemptStreamFallback = false
@@ -215,7 +220,7 @@ final class AudioPlayerManager {
 
                 self.radioChips = page.chips
                 let existingIds = Set(self.queueController.tracks.map(\.id))
-                for candidate in page.tracks where !existingIds.contains(candidate.id) {
+                for candidate in self.queueController.freshFirst(page.tracks) where !existingIds.contains(candidate.id) {
                     self.queueController.append(candidate, isRecommended: true)
                 }
                 self.logQueue("radio loaded fetched=\(page.tracks.count) chips=\(page.chips.count)")
@@ -292,12 +297,12 @@ final class AudioPlayerManager {
                     self.errorMessage = "No chart songs available right now."
                     return
                 }
-                if shuffle {
-                    pool = DitheredShuffle.shuffle(pool)
-                }
                 self.cancelRadioExtension()
-                self.queueController.setQueue(pool, startingAt: pool.first?.id)
-                self.queueController.setShuffleMode(.roulette)
+                let start = shuffle ? pool.randomElement() : pool.first
+                self.queueController.setQueue(pool, startingAt: start?.id)
+                if shuffle {
+                    self.queueController.setShuffleMode(.smartSpread)
+                }
                 self.prefetchedForTrackId = nil
                 if let first = self.queueController.currentTrack {
                     self.loadAndPlay(track: first)
@@ -409,12 +414,6 @@ final class AudioPlayerManager {
     }
 
     func playNext(manual: Bool = true) {
-        if queueController.shuffleMode == .roulette, queueController.items.count > 1 {
-            if manual || repeatMode != .one {
-                rollRandomTrack()
-                return
-            }
-        }
         guard let nextIdx = queueController.nextIndex(manual: manual),
               let track = queueController.select(index: nextIdx)
         else {
@@ -467,7 +466,7 @@ final class AudioPlayerManager {
             let radio = try await self.api.fetchRadioTracks(videoId: seed.id, limit: 25)
             try Task.checkCancellation()
             let existingIds = Set(self.queueController.tracks.map(\.id))
-            for track in radio where !existingIds.contains(track.id) {
+            for track in self.queueController.freshFirst(radio) where !existingIds.contains(track.id) {
                 self.queueController.append(track, isRecommended: true)
             }
             self.logQueue("radio extended fetched=\(radio.count)")
@@ -476,8 +475,7 @@ final class AudioPlayerManager {
         return task
     }
 
-    /// Keeps a radio station endless, including in Roulette, which would otherwise keep
-    /// looping the same few songs.
+    /// Keeps a radio station endless.
     private func topUpRadioIfNeeded() {
         guard activeStationName != nil,
               queueController.unplayedCount < Self.lowQueueThreshold,
@@ -498,6 +496,8 @@ final class AudioPlayerManager {
     private func cancelRadioExtension() {
         radioExtension?.cancel()
         radioExtension = nil
+        cancelSmartShuffle()
+        smartUnavailable = false
     }
 
     private func stopAtEndOfQueue(manual: Bool, reason: String) {
@@ -511,15 +511,11 @@ final class AudioPlayerManager {
         updateNowPlayingInfo()
     }
 
-    /// Jumps immediately to a random unplayed track in the queue (used by Roulette mode & Dice button).
-    func rollRandomTrack() {
-        guard let nextIdx = queueController.pickRandomNextIndex(),
-              let track = queueController.select(index: nextIdx)
-        else { return }
+    /// Deals a new order for the songs still to come.
+    func reshuffleUpcoming() {
+        queueController.reshuffleUpcoming()
         prefetchedForTrackId = nil
-        logQueue("roulette roll")
-        loadAndPlay(track: track)
-        topUpRadioIfNeeded()
+        logQueue("reshuffle")
     }
 
     func playPrevious() {
@@ -542,13 +538,23 @@ final class AudioPlayerManager {
         logQueue("shuffle changed")
     }
 
-    func cycleShuffleMode() {
-        queueController.cycleShuffleMode()
-        prefetchedForTrackId = nil
-        logQueue("shuffle changed")
+    /// The single transport button: Off, then Shuffle, then Smart Shuffle.
+    func cycleShuffle() {
+        if smartTask != nil || isSmartShuffle || (isShuffled && smartUnavailable) {
+            setShuffleMode(.off)
+        } else if !isShuffled {
+            smartUnavailable = false
+            setShuffleMode(.smartSpread)
+        } else {
+            enableSmartShuffle()
+        }
     }
 
     func setShuffleMode(_ mode: ShuffleMode) {
+        if mode == .off {
+            cancelSmartShuffle()
+            queueController.removeSmartShuffleTracks()
+        }
         queueController.setShuffleMode(mode)
         prefetchedForTrackId = nil
         logQueue("shuffle changed")
@@ -561,26 +567,55 @@ final class AudioPlayerManager {
             prefetchedForTrackId = nil
             return
         }
-        guard let seed = currentTrack else { return }
+        guard let seed = currentTrack, smartTask == nil else { return }
         isLoadingSmartShuffle = true
-        Task { [weak self] in
+        errorMessage = nil
+        smartTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.isLoadingSmartShuffle = false }
+            // A cancelled request must not clear the one that replaced it.
+            defer {
+                if !Task.isCancelled {
+                    self.smartTask = nil
+                    self.isLoadingSmartShuffle = false
+                }
+            }
             do {
-                let page = try await self.api.fetchRadioPage(videoId: seed.id, limit: 25)
+                let page = try await self.api.fetchRadioPage(videoId: seed.id, limit: 50)
+                try Task.checkCancellation()
                 if !page.chips.isEmpty {
                     self.radioChips = page.chips
                 }
                 if !self.queueController.isShuffled {
                     self.queueController.setShuffleMode(.smartSpread)
                 }
-                self.queueController.applySmartShuffle(recommendations: page.tracks, interval: 3)
-                self.activeStationName = "Smart Mix"
+                self.queueController.applySmartShuffle(
+                    recommendations: self.queueController.freshFirst(page.tracks),
+                    interval: 3
+                )
+                if self.queueController.isSmartShuffle {
+                    self.activeStationName = "Smart Mix"
+                } else {
+                    self.smartUnavailable = true
+                    self.errorMessage = "No new songs to suggest right now."
+                }
                 self.prefetchedForTrackId = nil
+                self.logQueue("smart shuffle fetched=\(page.tracks.count)")
+            } catch is CancellationError {
+                // Shuffle was switched off or the queue was replaced.
             } catch {
+                guard !Task.isCancelled else { return }
+                self.smartUnavailable = true
+                self.logFailure("smart shuffle failed", error)
                 self.errorMessage = "Smart Shuffle failed: \(error.localizedDescription)"
             }
         }
+    }
+
+    private func cancelSmartShuffle() {
+        guard let smartTask else { return }
+        smartTask.cancel()
+        self.smartTask = nil
+        isLoadingSmartShuffle = false
     }
 
     func cycleRepeatMode() {
@@ -654,6 +689,9 @@ final class AudioPlayerManager {
         beginTransitionBackgroundTask()
         ensureAudioSessionActive()
 
+        queueController.recordPlayed(track.id)
+        UserDefaults.standard.set(queueController.recentlyPlayed, forKey: Self.historyKey)
+
         errorMessage = nil
         isLoadingStream = true
         currentTime = 0
@@ -705,29 +743,31 @@ final class AudioPlayerManager {
         }
     }
 
+    /// Resolves the next two streams early, so Next does not wait on a slow connection.
     private func prefetchUpcomingIfNeeded() {
         guard let current = currentTrack,
-              duration > 10,
               prefetchedForTrackId != current.id,
-              (currentTime / duration >= 0.75 || (duration - currentTime) <= 20),
-              let upcoming = queueController.upcomingTrack,
-              upcoming.id != current.id
-        else {
-            return
-        }
+              currentTime >= 3
+        else { return }
 
         prefetchedForTrackId = current.id
-        if let cached = prefetchedStreams[upcoming.id],
-           Date().timeIntervalSince(cached.fetchedAt) < 20 * 60 {
-            return
+        let wanted = queueController.upcomingTracks(2).filter { track in
+            if track.id == current.id || offlineAudioLookup?(track.id) != nil { return false }
+            guard let cached = prefetchedStreams[track.id] else { return true }
+            return Date().timeIntervalSince(cached.fetchedAt) >= 15 * 60
         }
 
         prefetchTask?.cancel()
         prefetchTask = Task { [weak self] in
-            guard let self else { return }
-            if let stream = try? await self.api.resolveAudioStream(videoId: upcoming.id),
-               !Task.isCancelled {
-                self.prefetchedStreams[upcoming.id] = CachedStream(stream: stream, fetchedAt: Date())
+            for track in wanted {
+                guard let self, !Task.isCancelled else { return }
+                do {
+                    let stream = try await self.api.resolveAudioStream(videoId: track.id)
+                    self.prefetchedStreams[track.id] = CachedStream(stream: stream, fetchedAt: Date())
+                } catch {
+                    // Not fatal: the song is resolved again when its turn comes.
+                    if !Task.isCancelled { self.logFailure("prefetch failed", error) }
+                }
             }
         }
     }

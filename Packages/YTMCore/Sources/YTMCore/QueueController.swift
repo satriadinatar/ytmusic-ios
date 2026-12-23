@@ -24,7 +24,11 @@ public struct QueueItem: Identifiable, Equatable, Sendable {
     public let track: Track
     public let isRecommended: Bool
 
-    public init(id: UUID = UUID(), track: Track, isRecommended: Bool = false) {
+    /// Added by Smart Shuffle, so it is marked in the queue and removed with it.
+    public let isSmart: Bool
+
+    public init(id: UUID = UUID(), track: Track, isRecommended: Bool = false, isSmart: Bool = false) {
+        self.isSmart = isSmart
         self.id = id
         self.track = track
         self.isRecommended = isRecommended
@@ -33,32 +37,21 @@ public struct QueueItem: Identifiable, Equatable, Sendable {
 
 /// Playback shuffle modes.
 /// - `off`: Original queue order.
-/// - `smartSpread`: Spotify-style dithered shuffle spreading artists evenly across the queue.
-/// - `roulette`: Picks a random unplayed track on *every* Next press or track end.
+/// - `smartSpread`: Dithered shuffle: artists spread apart, recently played songs pushed back.
 public enum ShuffleMode: String, Codable, CaseIterable, Sendable {
     case off
     case smartSpread
-    case roulette
-
-    public var next: ShuffleMode {
-        switch self {
-        case .off: return .smartSpread
-        case .smartSpread: return .roulette
-        case .roulette: return .off
-        }
-    }
 
     public var displayName: String {
         switch self {
         case .off: return "Off"
-        case .smartSpread: return "Smart Spread"
-        case .roulette: return "Roulette (Random Every Next)"
+        case .smartSpread: return "Shuffle"
         }
     }
 }
 
 /// Pure-Swift queue manager supporting unique row IDs, unshuffle restoration, play-next,
-/// append, multi-row reorder/delete, repeat modes, Smart Spread shuffle, Roulette shuffle,
+/// append, multi-row reorder/delete, repeat modes, Smart Spread shuffle,
 /// and Smart Shuffle radio interleaving.
 public struct QueueController: Equatable, Sendable {
     public private(set) var items: [QueueItem] = []
@@ -67,13 +60,31 @@ public struct QueueController: Equatable, Sendable {
     public private(set) var shuffleMode: ShuffleMode = .off
     public private(set) var isSmartShuffle: Bool = false
     public private(set) var repeatMode: RepeatMode = .off
-    private var recentRouletteItemIDs: [UUID] = []
+    /// Video ids of recently played songs, most recent first.
+    public private(set) var recentlyPlayed: [String] = []
+    private static let historyLimit = 200
 
     public var isShuffled: Bool {
         shuffleMode != .off
     }
 
-    public init() {}
+    public init(recentlyPlayed: [String] = []) {
+        self.recentlyPlayed = Array(recentlyPlayed.prefix(Self.historyLimit))
+    }
+
+    public mutating func recordPlayed(_ videoId: String) {
+        recentlyPlayed.removeAll { $0 == videoId }
+        recentlyPlayed.insert(videoId, at: 0)
+        if recentlyPlayed.count > Self.historyLimit {
+            recentlyPlayed.removeLast(recentlyPlayed.count - Self.historyLimit)
+        }
+    }
+
+    /// Reorders `tracks` so that songs not heard recently come first.
+    public func freshFirst(_ tracks: [Track]) -> [Track] {
+        let heard = Set(recentlyPlayed)
+        return tracks.filter { !heard.contains($0.id) } + tracks.filter { heard.contains($0.id) }
+    }
 
     public var tracks: [Track] {
         items.map(\.track)
@@ -88,15 +99,20 @@ public struct QueueController: Equatable, Sendable {
         currentItem?.track
     }
 
-    /// Songs still to come before the queue runs out, or before Roulette starts repeating.
+    /// Songs still to come before the queue runs out.
     public var unplayedCount: Int {
         guard let idx = currentIndex else { return 0 }
-        if shuffleMode == .roulette {
-            let visited = Set(recentRouletteItemIDs)
-            let activeId = currentItem?.id
-            return items.filter { !visited.contains($0.id) && $0.id != activeId }.count
-        }
         return items.count - idx - 1
+    }
+
+    /// The next `count` songs in play order, wrapping around when repeating all.
+    public func upcomingTracks(_ count: Int) -> [Track] {
+        guard let idx = currentIndex, count > 0 else { return [] }
+        var result = items.dropFirst(idx + 1).prefix(count).map(\.track)
+        if repeatMode == .all, result.count < count {
+            result += items.prefix(idx).prefix(count - result.count).map(\.track)
+        }
+        return result
     }
 
     public var upcomingTrack: Track? {
@@ -111,7 +127,6 @@ public struct QueueController: Equatable, Sendable {
         originalItems = newItems
         shuffleMode = .off
         isSmartShuffle = false
-        recentRouletteItemIDs = []
         items = newItems
 
         if let targetId = trackId, let idx = items.firstIndex(where: { $0.track.id == targetId }) {
@@ -119,17 +134,11 @@ public struct QueueController: Equatable, Sendable {
         } else {
             currentIndex = items.isEmpty ? nil : 0
         }
-        if let activeId = currentItem?.id {
-            recentRouletteItemIDs = [activeId]
-        }
     }
 
     public mutating func select(index: Int) -> Track? {
         guard items.indices.contains(index) else { return nil }
         currentIndex = index
-        if let id = currentItem?.id {
-            recordRouletteVisit(id)
-        }
         return items[index].track
     }
 
@@ -248,7 +257,6 @@ public struct QueueController: Equatable, Sendable {
             items = fresh
             currentIndex = items.isEmpty ? nil : 0
         }
-        recentRouletteItemIDs = currentItem.map { [$0.id] } ?? []
         // A new radio is not an interleave that "Turn Off Smart" should strip.
         isSmartShuffle = false
     }
@@ -274,13 +282,12 @@ public struct QueueController: Equatable, Sendable {
             if let activeItem {
                 currentIndex = items.firstIndex(where: { $0.id == activeItem.id }) ?? (items.isEmpty ? nil : 0)
             }
-            recentRouletteItemIDs = currentItem.map { [$0.id] } ?? []
 
         case .smartSpread:
             shuffleMode = .smartSpread
             guard items.count > 1 else { return }
             let pool = items.filter { $0.id != activeItem?.id }
-            let shuffledPool = Self.shuffleItems(pool, previousArtist: activeItem?.track.artist, using: &rng)
+            let shuffledPool = freshShuffle(pool, previousArtist: activeItem?.track.artist, using: &rng)
             if let activeItem {
                 items = [activeItem] + shuffledPool
                 currentIndex = 0
@@ -288,15 +295,50 @@ public struct QueueController: Equatable, Sendable {
                 items = shuffledPool
                 currentIndex = items.isEmpty ? nil : 0
             }
-
-        case .roulette:
-            shuffleMode = .roulette
-            recentRouletteItemIDs = activeItem.map { [$0.id] } ?? []
         }
     }
 
-    public mutating func cycleShuffleMode() {
-        setShuffleMode(shuffleMode.next)
+    /// Deals a new random order for the songs that have not played yet.
+    public mutating func reshuffleUpcoming() {
+        var rng = SystemRandomNumberGenerator()
+        reshuffleUpcoming(using: &rng)
+    }
+
+    public mutating func reshuffleUpcoming<R: RandomNumberGenerator>(using rng: inout R) {
+        guard let idx = currentIndex, items.count - idx > 2 else { return }
+        shuffleMode = .smartSpread
+        let upcoming = Array(items.dropFirst(idx + 1))
+        items = Array(items.prefix(idx + 1))
+            + freshShuffle(upcoming, previousArtist: currentTrack?.artist, using: &rng)
+    }
+
+    /// Draws a few spread shuffles and keeps the one that plays recently heard songs latest.
+    private func freshShuffle<R: RandomNumberGenerator>(
+        _ source: [QueueItem],
+        previousArtist: String?,
+        using rng: inout R
+    ) -> [QueueItem] {
+        var ranks: [String: Int] = [:]
+        for (rank, id) in recentlyPlayed.enumerated() {
+            ranks[id] = rank
+        }
+        func penalty(_ order: [QueueItem]) -> Double {
+            order.enumerated().reduce(0) { total, entry in
+                guard let rank = ranks[entry.element.track.id] else { return total }
+                let early = Double(order.count - entry.offset) / Double(order.count)
+                return total + early / (1 + Double(rank) / 10)
+            }
+        }
+        var best = Self.shuffleItems(source, previousArtist: previousArtist, using: &rng)
+        var bestPenalty = penalty(best)
+        for _ in 0..<7 where bestPenalty > 0 {
+            let candidate = Self.shuffleItems(source, previousArtist: previousArtist, using: &rng)
+            let score = penalty(candidate)
+            if score < bestPenalty {
+                (best, bestPenalty) = (candidate, score)
+            }
+        }
+        return best
     }
 
     public mutating func toggleShuffle() {
@@ -312,44 +354,10 @@ public struct QueueController: Equatable, Sendable {
         }
     }
 
-    /// Picks a random unplayed queue index (resetting the visited window once all items are played).
-    public mutating func pickRandomNextIndex() -> Int? {
-        var rng = SystemRandomNumberGenerator()
-        return pickRandomNextIndex(using: &rng)
-    }
-
-    public mutating func pickRandomNextIndex<R: RandomNumberGenerator>(using rng: inout R) -> Int? {
-        guard !items.isEmpty else { return nil }
-        guard items.count > 1 else { return 0 }
-
-        let activeId = currentItem?.id
-        let visited = Set(recentRouletteItemIDs)
-        var candidates = items.indices.filter { !visited.contains(items[$0].id) && items[$0].id != activeId }
-
-        if candidates.isEmpty {
-            // Reset visited window after a full pass so songs can play again in fresh random order
-            recentRouletteItemIDs = activeId.map { [$0] } ?? []
-            candidates = items.indices.filter { items[$0].id != activeId }
-        }
-
-        guard let chosen = candidates.randomElement(using: &rng) else { return nil }
-        recordRouletteVisit(items[chosen].id)
-        return chosen
-    }
-
-    private mutating func recordRouletteVisit(_ id: UUID) {
-        recentRouletteItemIDs.removeAll { $0 == id }
-        recentRouletteItemIDs.append(id)
-        let cap = max(items.count, 1)
-        if recentRouletteItemIDs.count > cap {
-            recentRouletteItemIDs.removeFirst(recentRouletteItemIDs.count - cap)
-        }
-    }
-
     /// Removes injected Smart Shuffle recommendations while keeping the user's queue intact.
     public mutating func removeSmartShuffleTracks() {
         let activeItem = currentItem
-        items.removeAll { $0.isRecommended && $0.id != activeItem?.id }
+        items.removeAll { $0.isSmart && $0.id != activeItem?.id }
         isSmartShuffle = false
         if let activeItem {
             currentIndex = items.firstIndex(where: { $0.id == activeItem.id })
@@ -381,13 +389,13 @@ public struct QueueController: Equatable, Sendable {
         for (offset, item) in upcoming.enumerated() {
             merged.append(item)
             if (offset + 1) % interval == 0, recCursor < freshRecs.count {
-                merged.append(QueueItem(track: freshRecs[recCursor], isRecommended: true))
+                merged.append(QueueItem(track: freshRecs[recCursor], isRecommended: true, isSmart: true))
                 recCursor += 1
             }
         }
         // If upcoming queue was shorter than interval, append remaining recommendations up to 10
         while recCursor < min(freshRecs.count, 10) && upcoming.count < interval {
-            merged.append(QueueItem(track: freshRecs[recCursor], isRecommended: true))
+            merged.append(QueueItem(track: freshRecs[recCursor], isRecommended: true, isSmart: true))
             recCursor += 1
         }
 
@@ -403,9 +411,6 @@ public struct QueueController: Equatable, Sendable {
         guard let idx = currentIndex, !items.isEmpty else { return nil }
         if !manual && repeatMode == .one {
             return idx
-        }
-        if shuffleMode == .roulette && items.count > 1 {
-            return (idx + 1) % items.count
         }
         if idx + 1 < items.count {
             return idx + 1

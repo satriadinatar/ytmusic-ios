@@ -136,14 +136,16 @@ struct NowPlayingSheet: View {
                         // Transport controls
                         HStack(spacing: 30) {
                             Button {
-                                player.cycleShuffleMode()
+                                player.cycleShuffle()
                             } label: {
                                 Image(systemName: shuffleIcon)
                                     .font(.body.weight(.semibold))
                                     .foregroundStyle(shuffleTint)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
-                            .sensoryFeedback(.impact(weight: .light), trigger: player.shuffleMode)
-                            .accessibilityLabel("Shuffle mode: \(player.shuffleMode.displayName)")
+                            .sensoryFeedback(.impact(weight: .light), trigger: shuffleLabel)
+                            .accessibilityLabel("Shuffle: \(shuffleLabel)")
 
                             Button {
                                 player.playPrevious()
@@ -340,19 +342,17 @@ struct NowPlayingSheet: View {
         }
     }
 
+    private var shuffleLabel: String {
+        player.isSmartShuffle ? "Smart" : player.shuffleMode.displayName
+    }
+
     private var shuffleIcon: String {
-        switch player.shuffleMode {
-        case .off, .smartSpread: return "shuffle"
-        case .roulette: return "dice.fill"
-        }
+        player.isSmartShuffle || player.isLoadingSmartShuffle ? "sparkles" : "shuffle"
     }
 
     private var shuffleTint: Color {
-        switch player.shuffleMode {
-        case .off: return Color.white.opacity(0.7)
-        case .smartSpread: return Color.blue
-        case .roulette: return Color.orange
-        }
+        if player.isSmartShuffle || player.isLoadingSmartShuffle { return .orange }
+        return player.isShuffled ? .blue : Color.white.opacity(0.7)
     }
 
     private var repeatIcon: String {
@@ -430,13 +430,11 @@ private struct UpNextQueueSheet: View {
                                         .font(.body.weight(isCurrent ? .semibold : .regular))
                                         .foregroundStyle(isCurrent ? Color.blue : Color.primary)
                                         .lineLimit(1)
-                                    if queueItem.isRecommended {
-                                        Text("Rec")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(.blue)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1)
-                                            .background(Color.blue.opacity(0.18), in: Capsule())
+                                    if queueItem.isSmart {
+                                        Image(systemName: "sparkles")
+                                            .font(.caption)
+                                            .foregroundStyle(.orange)
+                                            .accessibilityLabel("Suggested by Smart Shuffle")
                                     }
                                 }
                                 Text(item.artist)
@@ -499,14 +497,13 @@ private struct UpNextQueueSheet: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 12) {
-                        if items.count > 1 {
+                        if items.count > 2 {
                             Button {
-                                player.rollRandomTrack()
+                                player.reshuffleUpcoming()
                             } label: {
-                                Image(systemName: "dice.fill")
-                                    .foregroundStyle(.orange)
+                                Label("Reshuffle", systemImage: "shuffle")
+                                    .labelStyle(.titleAndIcon)
                             }
-                            .accessibilityLabel("Jump to random song")
                         }
                         Button("Close") { dismiss() }
                     }
@@ -523,7 +520,7 @@ private struct UpNextQueueSheet: View {
 
 /// Interactive Radio Tuner & Shuffle Mode sheet exposing YouTube Music's `subHeaderChipCloud`
 /// modes (*All*, *Familiar*, *Popular*, *Discover*, *Deep cuts*, etc.), quick stations
-/// (*Top 100 Indonesia*, *Top 100 Global*, *My Supermix*), and *Roulette (Random Every Next)*.
+/// (*Top 100 Indonesia*, *Top 100 Global*, *My Supermix*), and the shuffle mode.
 private struct RadioTunerSheet: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(\.dismiss) private var dismiss
@@ -559,11 +556,11 @@ private struct RadioTunerSheet: View {
 
                     if player.queue.count > 1 {
                         Button {
-                            player.rollRandomTrack()
+                            player.reshuffleUpcoming()
                             dismiss()
                         } label: {
-                            Label("Roll Surprise Track Now", systemImage: "dice.fill")
-                                .foregroundStyle(.orange)
+                            Label("Reshuffle Up Next", systemImage: "arrow.triangle.2.circlepath")
+                                .foregroundStyle(.blue)
                                 .fontWeight(.semibold)
                         }
                     }
@@ -613,14 +610,14 @@ private struct RadioTunerSheet: View {
                         player.startChartsRadio(countryCode: "ID", label: "Top 100 ID", shuffle: true)
                         dismiss()
                     } label: {
-                        Label("Top 100 Indonesia (Roulette)", systemImage: "chart.line.uptrend.xyaxis")
+                        Label("Top 100 Indonesia (Shuffled)", systemImage: "chart.line.uptrend.xyaxis")
                     }
 
                     Button {
                         player.startChartsRadio(countryCode: "ZZ", label: "Top 100 Global", shuffle: true)
                         dismiss()
                     } label: {
-                        Label("Top 100 Global (Roulette)", systemImage: "globe")
+                        Label("Top 100 Global (Shuffled)", systemImage: "globe")
                     }
                 }
             }
@@ -638,7 +635,6 @@ private struct RadioTunerSheet: View {
         switch mode {
         case .off: return "arrow.right"
         case .smartSpread: return "shuffle"
-        case .roulette: return "dice.fill"
         }
     }
 
@@ -646,15 +642,13 @@ private struct RadioTunerSheet: View {
         switch mode {
         case .off: return .secondary
         case .smartSpread: return .blue
-        case .roulette: return .orange
         }
     }
 
     private func description(for mode: ShuffleMode) -> String {
         switch mode {
         case .off: return "Play songs in order."
-        case .smartSpread: return "Shuffles once, spreading artists apart evenly."
-        case .roulette: return "Picks a random unplayed song on every Next."
+        case .smartSpread: return "Spreads artists apart; recently played songs come last."
         }
     }
 }

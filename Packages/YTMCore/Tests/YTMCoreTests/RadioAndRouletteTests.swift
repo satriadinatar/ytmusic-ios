@@ -11,37 +11,39 @@ private struct TestRNG: RandomNumberGenerator {
     }
 }
 
-@Test func rouletteShuffleCyclesWithoutRepeatingUntilAllPlayed() {
-    var queue = QueueController()
-    let tracks = (1...5).map { Track(id: "t\($0)", title: "Track \($0)", artist: "Artist \($0)") }
-    queue.setQueue(tracks, startingAt: "t1")
+private func song(_ id: String) -> Track {
+    Track(id: id, title: id, artist: "artist-\(id)")
+}
 
-    #expect(queue.shuffleMode == .off)
-    queue.cycleShuffleMode()
-    #expect(queue.shuffleMode == .smartSpread)
-    queue.cycleShuffleMode()
-    #expect(queue.shuffleMode == .roulette)
-    #expect(queue.isShuffled == true)
-
-    var rng = TestRNG(seed: 123)
-    var seen: Set<String> = [queue.currentTrack!.id]
-    for _ in 0..<4 {
-        let idx = queue.pickRandomNextIndex(using: &rng)
-        #expect(idx != nil)
-        let picked = queue.select(index: idx!)!
-        #expect(!seen.contains(picked.id))
-        seen.insert(picked.id)
+@Test func shufflePushesRecentlyPlayedSongsBack() {
+    let ids = (1...12).map { "t\($0)" }
+    for _ in 0..<20 {
+        var queue = QueueController(recentlyPlayed: ["t2"])
+        queue.setQueue(ids.map(song), startingAt: "t1")
+        queue.setShuffleMode(.smartSpread)
+        #expect(queue.tracks.first?.id == "t1")
+        #expect(Set(queue.tracks.map(\.id)) == Set(ids))
+        #expect(queue.tracks[1].id != "t2")
     }
-    #expect(seen.count == 5)
+}
 
-    // After a full cycle, roulette resets and continues picking a different track
-    let nextIdx = queue.pickRandomNextIndex(using: &rng)
-    #expect(nextIdx != nil)
-    #expect(queue.items[nextIdx!].id != queue.currentItem?.id)
+@Test func reshuffleKeepsPlayedSongsAndCurrent() {
+    var queue = QueueController()
+    queue.setQueue((1...8).map { song("t\($0)") }, startingAt: "t3")
+    queue.reshuffleUpcoming()
+    #expect(queue.tracks.prefix(3).map(\.id) == ["t1", "t2", "t3"])
+    #expect(queue.currentTrack?.id == "t3")
+    #expect(queue.tracks.count == 8)
+    #expect(queue.upcomingTracks(2).map(\.id) == Array(queue.tracks[3...4]).map(\.id))
+}
 
-    queue.cycleShuffleMode()
-    #expect(queue.shuffleMode == .off)
-    #expect(queue.isShuffled == false)
+@Test func turningSmartShuffleOffKeepsRadioSongs() {
+    var queue = QueueController()
+    queue.setQueue((1...4).map { song("t\($0)") }, startingAt: "t1")
+    queue.append(song("radio"), isRecommended: true)
+    queue.applySmartShuffle(recommendations: [song("smart")], interval: 3)
+    queue.removeSmartShuffleTracks()
+    #expect(queue.tracks.map(\.id) == ["t1", "t2", "t3", "t4", "radio"])
 }
 
 @Test func radioParserExtractsSubHeaderChipCloudTunerChips() {

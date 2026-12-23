@@ -87,20 +87,20 @@ final class SearchRankingTests: XCTestCase {
             queue.append(track(id, id, id), isRecommended: true)
         }
         queue.setShuffleMode(.smartSpread)
-        queue.setShuffleMode(.roulette)
+        queue.setShuffleMode(.smartSpread)
         queue.setShuffleMode(.off)
         XCTAssertEqual(queue.tracks.first?.id, "seed")
         XCTAssertEqual(Set(queue.tracks.map(\.id)), ["seed", "r1", "r2", "r3"])
     }
 
-    func testUnplayedCountRunsDownInRoulette() {
+    func testUnplayedCountRunsDown() {
         var queue = QueueController()
         queue.setQueue([track("a", "a", "a"), track("b", "b", "b"), track("c", "c", "c")], startingAt: "a")
-        queue.setShuffleMode(.roulette)
+        queue.setShuffleMode(.smartSpread)
         XCTAssertEqual(queue.unplayedCount, 2)
-        _ = queue.select(index: 2)
-        XCTAssertEqual(queue.unplayedCount, 1)
         _ = queue.select(index: 1)
+        XCTAssertEqual(queue.unplayedCount, 1)
+        _ = queue.select(index: 2)
         XCTAssertEqual(queue.unplayedCount, 0)
     }
 

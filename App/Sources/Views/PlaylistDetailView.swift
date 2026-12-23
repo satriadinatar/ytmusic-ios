@@ -234,8 +234,8 @@ struct PlaylistDetailView: View {
                 .tint(.blue)
 
                 Button {
-                    if let first = tracks.first {
-                        player.play(track: first, in: tracks)
+                    if let pick = tracks.randomElement() {
+                        player.play(track: pick, in: tracks)
                         if !player.isShuffled {
                             player.toggleShuffle()
                         }
