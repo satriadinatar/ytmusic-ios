@@ -142,6 +142,15 @@ public enum BrowseParser {
         let sections = extractSections(from: json)
         collectTracks(from: sections, into: &tracks, seen: &seen)
 
+        // Fallback: Mix / radio responses formatted as playlistPanelRenderer
+        if tracks.isEmpty {
+            for track in SearchParser.parseRadioTracks(from: json) {
+                if seen.insert(track.id).inserted {
+                    tracks.append(track)
+                }
+            }
+        }
+
         return tracks
     }
 

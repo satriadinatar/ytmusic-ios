@@ -11,6 +11,17 @@ public struct SearchPage: Equatable, Sendable {
     }
 }
 
+/// A single page of YouTube Music `/next` radio (`playlistPanelRenderer`) results.
+public struct RadioPage: Equatable, Sendable {
+    public let tracks: [Track]
+    public let continuation: String?
+
+    public init(tracks: [Track], continuation: String? = nil) {
+        self.tracks = tracks
+        self.continuation = continuation
+    }
+}
+
 /// Parses YouTube Music `WEB_REMIX` `/search` JSON payloads into `[Track]`.
 public enum SearchParser {
     public static func parseSearchPage(from json: [String: Any]) -> SearchPage {
@@ -53,58 +64,108 @@ public enum SearchParser {
     }
 
     /// Parses YouTube Music `/next` radio (`playlistPanelRenderer`) responses into `[Track]`.
+    /// Unwraps `playlistPanelVideoWrapperRenderer` (used for signed-in / Premium official songs)
+    /// and prefers official songs (`ATV`) over music videos/UGC (`OMV`/`UGC`) like `ytm-rs`.
     public static func parseRadioTracks(from json: [String: Any]) -> [Track] {
-        guard let contents = json["contents"] as? [String: Any],
-              let watchNext = contents["singleColumnMusicWatchNextResultsRenderer"] as? [String: Any],
-              let tabbed = watchNext["tabbedRenderer"] as? [String: Any],
-              let results = tabbed["watchNextTabbedResultsRenderer"] as? [String: Any],
-              let tabs = results["tabs"] as? [[String: Any]],
-              let firstTab = tabs.first?["tabRenderer"] as? [String: Any],
-              let tabContent = firstTab["content"] as? [String: Any],
-              let queueRenderer = tabContent["musicQueueRenderer"] as? [String: Any],
-              let queueContent = queueRenderer["content"] as? [String: Any],
-              let panel = queueContent["playlistPanelRenderer"] as? [String: Any],
-              let items = panel["contents"] as? [[String: Any]]
-        else {
-            return []
+        parseRadioPage(from: json).tracks
+    }
+
+    /// Parses a `/next` radio initial or continuation payload into `(tracks, nextContinuation)`.
+    public static func parseRadioPage(from json: [String: Any]) -> RadioPage {
+        let panel: [String: Any]?
+        if let contents = json["contents"] as? [String: Any],
+           let watchNext = contents["singleColumnMusicWatchNextResultsRenderer"] as? [String: Any],
+           let tabbed = watchNext["tabbedRenderer"] as? [String: Any],
+           let results = tabbed["watchNextTabbedResultsRenderer"] as? [String: Any],
+           let tabs = results["tabs"] as? [[String: Any]],
+           let firstTab = tabs.first?["tabRenderer"] as? [String: Any],
+           let tabContent = firstTab["content"] as? [String: Any],
+           let queueRenderer = tabContent["musicQueueRenderer"] as? [String: Any],
+           let queueContent = queueRenderer["content"] as? [String: Any] {
+            panel = queueContent["playlistPanelRenderer"] as? [String: Any]
+        } else if let contContents = json["continuationContents"] as? [String: Any] {
+            panel = contContents["playlistPanelContinuation"] as? [String: Any]
+        } else {
+            panel = nil
         }
 
-        return items.compactMap { item -> Track? in
-            guard let renderer = item["playlistPanelVideoRenderer"] as? [String: Any],
-                  let videoId = renderer["videoId"] as? String,
-                  !videoId.isEmpty
+        guard let panel else {
+            return RadioPage(tracks: [], continuation: nil)
+        }
+
+        let items = panel["contents"] as? [[String: Any]] ?? []
+        let parsed: [(track: Track, isVideo: Bool)] = items.compactMap { item in
+            let wrapped = ((item["playlistPanelVideoWrapperRenderer"] as? [String: Any])?["primaryRenderer"] as? [String: Any])?["playlistPanelVideoRenderer"] as? [String: Any]
+            guard let renderer = wrapped ?? (item["playlistPanelVideoRenderer"] as? [String: Any]),
+                  let track = parsePanelVideoRenderer(renderer)
             else {
                 return nil
             }
-
-            let titleRuns = (renderer["title"] as? [String: Any])?["runs"] as? [[String: Any]] ?? []
-            let title = joinText(titleRuns)
-            guard !title.isEmpty else { return nil }
-
-            let bylineRuns = (renderer["longBylineText"] as? [String: Any])?["runs"] as? [[String: Any]]
-                ?? (renderer["shortBylineText"] as? [String: Any])?["runs"] as? [[String: Any]]
-                ?? []
-            let (artist, album, _) = parseSubtitleRuns(bylineRuns)
-
-            let lengthRuns = (renderer["lengthText"] as? [String: Any])?["runs"] as? [[String: Any]] ?? []
-            let duration = parseDuration(joinText(lengthRuns)) ?? 0
-
-            let thumbnails = ((renderer["thumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]]) ?? []
-            let bestThumb = thumbnails.max { (($0["width"] as? Int) ?? 0) < (($1["width"] as? Int) ?? 0) }
-            let artworkURL = (bestThumb?["url"] as? String).flatMap(URL.init(string:))
-
-            let isExplicit = hasExplicitBadge(in: renderer)
-
-            return Track(
-                id: videoId,
-                title: title,
-                artist: artist.isEmpty ? "Unknown Artist" : artist,
-                album: album,
-                durationSeconds: duration,
-                artworkURL: artworkURL,
-                isExplicit: isExplicit
-            )
+            return (track, isMusicVideo(renderer))
         }
+
+        // Prefer official songs (ATV) over music videos/UGC unless the whole radio is videos-only
+        let hasAudioSongs = parsed.contains { !$0.isVideo }
+        let filtered = hasAudioSongs ? parsed.filter { !$0.isVideo } : parsed
+
+        let continuations = panel["continuations"] as? [[String: Any]] ?? []
+        let nextToken = continuations.compactMap { cont -> String? in
+            if let radio = cont["nextRadioContinuationData"] as? [String: Any],
+               let token = radio["continuation"] as? String, !token.isEmpty {
+                return token
+            }
+            if let next = cont["nextContinuationData"] as? [String: Any],
+               let token = next["continuation"] as? String, !token.isEmpty {
+                return token
+            }
+            return nil
+        }.first
+
+        return RadioPage(tracks: filtered.map(\.track), continuation: nextToken)
+    }
+
+    private static func parsePanelVideoRenderer(_ renderer: [String: Any]) -> Track? {
+        guard let videoId = renderer["videoId"] as? String, !videoId.isEmpty else {
+            return nil
+        }
+
+        let titleRuns = (renderer["title"] as? [String: Any])?["runs"] as? [[String: Any]] ?? []
+        let title = joinText(titleRuns)
+        guard !title.isEmpty else { return nil }
+
+        let bylineRuns = (renderer["longBylineText"] as? [String: Any])?["runs"] as? [[String: Any]]
+            ?? (renderer["shortBylineText"] as? [String: Any])?["runs"] as? [[String: Any]]
+            ?? []
+        let (rawArtist, album, _) = parseSubtitleRuns(bylineRuns)
+        let artist = BrowseParser.cleanArtistSubtitle(rawArtist)
+
+        let lengthRuns = (renderer["lengthText"] as? [String: Any])?["runs"] as? [[String: Any]] ?? []
+        let duration = parseDuration(joinText(lengthRuns)) ?? 0
+
+        let thumbnails = ((renderer["thumbnail"] as? [String: Any])?["thumbnails"] as? [[String: Any]]) ?? []
+        let bestThumb = thumbnails.max { (($0["width"] as? Int) ?? 0) < (($1["width"] as? Int) ?? 0) }
+        let artworkURL = (bestThumb?["url"] as? String).flatMap(URL.init(string:))
+
+        let isExplicit = hasExplicitBadge(in: renderer)
+
+        return Track(
+            id: videoId,
+            title: title,
+            artist: artist.isEmpty ? "Unknown Artist" : artist,
+            album: album,
+            durationSeconds: duration,
+            artworkURL: artworkURL,
+            isExplicit: isExplicit
+        )
+    }
+
+    private static func isMusicVideo(_ renderer: [String: Any]) -> Bool {
+        let nav = renderer["navigationEndpoint"] as? [String: Any]
+        let watch = nav?["watchEndpoint"] as? [String: Any]
+        let configs = watch?["watchEndpointMusicSupportedConfigs"] as? [String: Any]
+        let musicConfig = configs?["watchEndpointMusicConfig"] as? [String: Any]
+        let videoType = musicConfig?["musicVideoType"] as? String
+        return videoType == "MUSIC_VIDEO_TYPE_OMV" || videoType == "MUSIC_VIDEO_TYPE_UGC"
     }
 
     /// Parses a `musicResponsiveListItemRenderer` representing a song into a `Track`.

@@ -85,10 +85,35 @@ public actor InnerTubeClient {
     private var lastBootstrapDate: Date? = nil
     private let bootstrapTTL: TimeInterval = 24 * 3600
     private var authSession: YTMAuthSession? = nil
+    private var regionCode: String
 
-    public init(transport: HTTPTransport = URLSessionTransport(), authSession: YTMAuthSession? = nil) {
+    public init(
+        transport: HTTPTransport = URLSessionTransport(),
+        authSession: YTMAuthSession? = nil,
+        regionCode: String = InnerTubeClient.defaultRegionCode()
+    ) {
         self.transport = transport
         self.authSession = authSession
+        self.regionCode = regionCode.uppercased()
+    }
+
+    public static func defaultRegionCode() -> String {
+        if let code = Locale.current.region?.identifier, code.count == 2 {
+            return code.uppercased()
+        }
+        return "ID"
+    }
+
+    /// Updates the YouTube Music region (`gl`) used for Home, Charts, Search, and Radio requests.
+    public func setRegionCode(_ code: String) {
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if trimmed.count == 2 {
+            self.regionCode = trimmed
+        }
+    }
+
+    public func currentRegionCode() -> String {
+        regionCode
     }
 
     /// Updates or clears the signed-in Google session used for `SAPISIDHASH` authenticated requests.
@@ -260,7 +285,7 @@ public actor InnerTubeClient {
                     "originalUrl": Self.webOrigin,
                     "visitorData": visitorData,
                     "hl": "en",
-                    "gl": "US",
+                    "gl": regionCode,
                 ],
                 "request": ["useSsl": true],
                 "user": ["lockedSafetyMode": false],
@@ -348,9 +373,10 @@ public actor InnerTubeClient {
 
     // MARK: - Radio / Smart Shuffle Recommendations (/next)
 
-    /// Fetches recommended radio tracks for `videoId` using YouTube Music's `RDAMVM` automix.
-    public func fetchRadioTracks(videoId: String, limit: Int = 20) async throws -> [Track] {
-        let json = try await postWebRemix(
+    /// Fetches recommended radio tracks for `videoId` using YouTube Music's `RDAMVM` automix,
+    /// following `nextRadioContinuationData` tokens until `limit` official songs are gathered.
+    public func fetchRadioTracks(videoId: String, limit: Int = 25) async throws -> [Track] {
+        let firstJSON = try await postWebRemix(
             path: "next",
             extraBody: [
                 "playlistId": "RDAMVM\(videoId)",
@@ -361,8 +387,35 @@ public actor InnerTubeClient {
             ],
             requiresAuth: false
         )
-        let tracks = SearchParser.parseRadioTracks(from: json)
-        return Array(tracks.filter { $0.id != videoId }.prefix(limit))
+        var page = SearchParser.parseRadioPage(from: firstJSON)
+        var collected: [Track] = []
+        var seen = Set<String>([videoId])
+
+        func appendFresh(_ batch: [Track]) {
+            for track in batch where seen.insert(track.id).inserted {
+                collected.append(track)
+            }
+        }
+        appendFresh(page.tracks)
+
+        var pagesFetched = 1
+        while collected.count < limit, let token = page.continuation, pagesFetched < 4 {
+            pagesFetched += 1
+            let moreJSON = try await postWebRemix(
+                path: "next",
+                extraBody: [
+                    "continuation": token,
+                    "enablePersistentPlaylistPanel": true,
+                    "isAudioOnly": true,
+                ],
+                requiresAuth: false
+            )
+            page = SearchParser.parseRadioPage(from: moreJSON)
+            if page.tracks.isEmpty { break }
+            appendFresh(page.tracks)
+        }
+
+        return Array(collected.prefix(limit))
     }
 
     // MARK: - Audio Stream Resolution (visionOS + iOS Producer fallback)
@@ -400,7 +453,7 @@ public actor InnerTubeClient {
                     "osName": client.osName,
                     "osVersion": client.osVersion,
                     "hl": "en",
-                    "gl": "US",
+                    "gl": regionCode,
                     "visitorData": visitorData,
                 ]
             ],

@@ -101,6 +101,7 @@ final class AudioPlayerManager {
         sleepTimerEndDate = nil
     }
 
+    var queueItems: [QueueItem] { queueController.items }
     var queue: [Track] { queueController.tracks }
     var currentIndex: Int? { queueController.currentIndex }
     var currentTrack: Track? { queueController.currentTrack }
@@ -195,15 +196,26 @@ final class AudioPlayerManager {
     }
 
     func removeFromQueue(at offsets: IndexSet) {
-        for index in offsets.sorted(by: >) {
-            queueController.remove(at: index)
+        let removedCurrent = queueController.remove(atOffsets: offsets)
+        prefetchedForTrackId = nil
+        if removedCurrent {
+            if let nextTrack = queueController.currentTrack {
+                loadAndPlay(track: nextTrack)
+            } else {
+                player.pause()
+                player.replaceCurrentItem(with: nil)
+                isPlaying = false
+                isLoadingStream = false
+                currentTime = 0
+                duration = 0
+                updateNowPlayingInfo()
+            }
         }
     }
 
     func moveQueueItems(from source: IndexSet, to destination: Int) {
-        for idx in source {
-            queueController.move(from: idx, to: destination)
-        }
+        queueController.move(fromOffsets: source, toOffset: destination)
+        prefetchedForTrackId = nil
     }
 
     func playNext(manual: Bool = true) {
@@ -233,13 +245,18 @@ final class AudioPlayerManager {
     }
 
     func enableSmartShuffle() {
+        if queueController.isSmartShuffle {
+            queueController.removeSmartShuffleTracks()
+            prefetchedForTrackId = nil
+            return
+        }
         guard let seed = currentTrack else { return }
         isLoadingSmartShuffle = true
         Task { [weak self] in
             guard let self else { return }
             defer { self.isLoadingSmartShuffle = false }
             do {
-                let radio = try await self.api.fetchRadioTracks(videoId: seed.id, limit: 15)
+                let radio = try await self.api.fetchRadioTracks(videoId: seed.id, limit: 25)
                 if !self.queueController.isShuffled {
                     self.queueController.toggleShuffle()
                 }

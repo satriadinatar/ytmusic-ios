@@ -356,21 +356,26 @@ private struct AudioRoutePickerButton: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
-/// Dedicated, polished Up Next sheet with artwork thumbnails, crisp gray subtitles, and active highlight.
+/// Dedicated, polished Up Next sheet with unique queue-item IDs, reliable Edit/Reorder inside sheets,
+/// auto-scroll to the active song, and artwork thumbnails.
 private struct UpNextQueueSheet: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(\.dismiss) private var dismiss
 
+    @State private var editMode: EditMode = .inactive
     let onSelectTrack: (Int) -> Void
 
     var body: some View {
+        let items = player.queueItems
+        let activeIndex = player.currentIndex
+
         NavigationStack {
-            List {
-                ForEach(Array(player.queue.enumerated()), id: \.element.id) { index, item in
-                    let isCurrent = player.currentIndex == index
-                    Button {
-                        onSelectTrack(index)
-                    } label: {
+            ScrollViewReader { proxy in
+                List {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, queueItem in
+                        let item = queueItem.track
+                        let isCurrent = activeIndex == index
+
                         HStack(spacing: 12) {
                             AsyncImage(url: item.artworkURL) { phase in
                                 switch phase {
@@ -392,10 +397,20 @@ private struct UpNextQueueSheet: View {
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(item.title)
-                                    .font(.body.weight(isCurrent ? .semibold : .regular))
-                                    .foregroundStyle(isCurrent ? Color.blue : Color.primary)
-                                    .lineLimit(1)
+                                HStack(spacing: 6) {
+                                    Text(item.title)
+                                        .font(.body.weight(isCurrent ? .semibold : .regular))
+                                        .foregroundStyle(isCurrent ? Color.blue : Color.primary)
+                                        .lineLimit(1)
+                                    if queueItem.isRecommended {
+                                        Text("Rec")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.blue)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Color.blue.opacity(0.18), in: Capsule())
+                                    }
+                                }
                                 Text(item.artist)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -407,7 +422,6 @@ private struct UpNextQueueSheet: View {
                             if isCurrent {
                                 Image(systemName: "waveform")
                                     .foregroundStyle(.blue)
-                                    .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
                             } else if item.durationSeconds > 0 {
                                 Text(formatDuration(item.durationSeconds))
                                     .font(.caption.monospacedDigit())
@@ -416,29 +430,44 @@ private struct UpNextQueueSheet: View {
                         }
                         .padding(.vertical, 3)
                         .contentShape(Rectangle())
+                        .onTapGesture {
+                            guard !editMode.isEditing else { return }
+                            onSelectTrack(index)
+                        }
+                        .id(queueItem.id)
+                        .listRowBackground(
+                            isCurrent
+                                ? Color.blue.opacity(0.14)
+                                : Color(red: 0.08, green: 0.08, blue: 0.10)
+                        )
                     }
-                    .buttonStyle(.plain)
-                    .listRowBackground(
-                        isCurrent
-                            ? Color.blue.opacity(0.14)
-                            : Color(red: 0.08, green: 0.08, blue: 0.10)
-                    )
+                    .onDelete { offsets in
+                        player.removeFromQueue(at: offsets)
+                    }
+                    .onMove { source, destination in
+                        player.moveQueueItems(from: source, to: destination)
+                    }
                 }
-                .onDelete { offsets in
-                    player.removeFromQueue(at: offsets)
-                }
-                .onMove { source, destination in
-                    player.moveQueueItems(from: source, to: destination)
+                .listStyle(.plain)
+                .environment(\.editMode, $editMode)
+                .scrollContentBackground(.hidden)
+                .background(Color(red: 0.05, green: 0.05, blue: 0.07).ignoresSafeArea())
+                .onAppear {
+                    if let activeIndex, items.indices.contains(activeIndex) {
+                        proxy.scrollTo(items[activeIndex].id, anchor: .center)
+                    }
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .background(Color(red: 0.05, green: 0.05, blue: 0.07).ignoresSafeArea())
             .navigationTitle("Up Next")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    EditButton()
+                    Button(editMode.isEditing ? "Done" : "Edit") {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            editMode = editMode.isEditing ? .inactive : .active
+                        }
+                    }
+                    .fontWeight(editMode.isEditing ? .semibold : .regular)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Close") { dismiss() }

@@ -129,6 +129,112 @@ final class QueueAndLyricsTests: XCTestCase {
         XCTAssertEqual(tracks[0].durationSeconds, 337, accuracy: 0.01)
     }
 
+    func testQueueDuplicateVideoIDsHaveUniqueItemIDsAndPreserveCurrentIndexOnMoveAndRemove() {
+        var queue = QueueController()
+        let dup = Track(id: "same_vid", title: "Same Song", artist: "Artist A")
+        let other = Track(id: "other_vid", title: "Other Song", artist: "Artist B")
+        queue.setQueue([dup, other, dup], startingAt: "same_vid")
+        _ = queue.select(index: 2)
+
+        XCTAssertEqual(Set(queue.items.map(\.id)).count, 3)
+        let activeItemId = queue.currentItem?.id
+
+        // Move index 2 ("same_vid" second copy) before index 1
+        queue.move(fromOffsets: IndexSet(integer: 2), toOffset: 1)
+        XCTAssertEqual(queue.currentItem?.id, activeItemId)
+        XCTAssertEqual(queue.currentIndex, 1)
+
+        // Removing the first copy must keep the active second copy selected and not nuke originalItems
+        let removedCurrent = queue.remove(at: 0)
+        XCTAssertFalse(removedCurrent)
+        XCTAssertEqual(queue.currentItem?.id, activeItemId)
+        XCTAssertEqual(queue.items.count, 2)
+        XCTAssertEqual(queue.originalItems.count, 2)
+
+        // Removing the active item returns true
+        let removedActive = queue.remove(at: 0)
+        XCTAssertTrue(removedActive)
+        XCTAssertEqual(queue.currentTrack?.id, "other_vid")
+    }
+
+    func testRadioParserUnwrapsWrapperRendererPrefersOfficialSongsAndReadsContinuation() {
+        let payload: [String: Any] = [
+            "contents": [
+                "singleColumnMusicWatchNextResultsRenderer": [
+                    "tabbedRenderer": [
+                        "watchNextTabbedResultsRenderer": [
+                            "tabs": [[
+                                "tabRenderer": [
+                                    "content": [
+                                        "musicQueueRenderer": [
+                                            "content": [
+                                                "playlistPanelRenderer": [
+                                                    "contents": [
+                                                        [
+                                                            "playlistPanelVideoWrapperRenderer": [
+                                                                "primaryRenderer": [
+                                                                    "playlistPanelVideoRenderer": [
+                                                                        "videoId": "official_1",
+                                                                        "title": ["runs": [["text": "Love Epiphany"]]],
+                                                                        "shortBylineText": ["runs": [["text": "Song"], ["text": " • "], ["text": "Reality Club"]]],
+                                                                        "lengthText": ["runs": [["text": "5:38"]]],
+                                                                        "navigationEndpoint": [
+                                                                            "watchEndpoint": [
+                                                                                "videoId": "official_1",
+                                                                                "watchEndpointMusicSupportedConfigs": [
+                                                                                    "watchEndpointMusicConfig": [
+                                                                                        "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                                                                                    ]
+                                                                                ]
+                                                                            ]
+                                                                        ]
+                                                                    ]
+                                                                ]
+                                                            ]
+                                                        ],
+                                                        [
+                                                            "playlistPanelVideoRenderer": [
+                                                                "videoId": "ugc_cover_2",
+                                                                "title": ["runs": [["text": "Random Cover UGC"]]],
+                                                                "shortBylineText": ["runs": [["text": "Random Uploader"]]],
+                                                                "lengthText": ["runs": [["text": "4:01"]]],
+                                                                "navigationEndpoint": [
+                                                                    "watchEndpoint": [
+                                                                        "videoId": "ugc_cover_2",
+                                                                        "watchEndpointMusicSupportedConfigs": [
+                                                                            "watchEndpointMusicConfig": [
+                                                                                "musicVideoType": "MUSIC_VIDEO_TYPE_UGC"
+                                                                            ]
+                                                                        ]
+                                                                    ]
+                                                                ]
+                                                            ]
+                                                        ],
+                                                    ],
+                                                    "continuations": [[
+                                                        "nextRadioContinuationData": [
+                                                            "continuation": "RADIO_CONT_TOKEN_1"
+                                                        ]
+                                                    ]]
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+
+        let page = SearchParser.parseRadioPage(from: payload)
+        XCTAssertEqual(page.tracks.count, 1)
+        XCTAssertEqual(page.tracks[0].id, "official_1")
+        XCTAssertEqual(page.tracks[0].artist, "Reality Club")
+        XCTAssertEqual(page.continuation, "RADIO_CONT_TOKEN_1")
+    }
+
     func testEnhancedLRCStripsInlineWordTimestampsAndSupportsOffset() {
         let enhanced = """
         [00:10.00]<00:10.00>Hello <00:10.50>world
