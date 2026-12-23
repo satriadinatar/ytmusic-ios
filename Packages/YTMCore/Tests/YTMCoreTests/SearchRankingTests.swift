@@ -104,6 +104,26 @@ final class SearchRankingTests: XCTestCase {
         XCTAssertEqual(queue.unplayedCount, 0)
     }
 
+    func testAlbumRowsTakeDurationFromFixedColumnAndArtistFromHeader() {
+        let row: [String: Any] = ["musicResponsiveListItemRenderer": [
+            "playlistItemData": ["videoId": "v1"],
+            "flexColumns": [["musicResponsiveListItemFlexColumnRenderer": ["text": ["runs": [["text": "Teh Hijau"]]]]]],
+            "fixedColumns": [["musicResponsiveListItemFixedColumnRenderer": ["text": ["runs": [["text": "3:33"]]]]]]
+        ]]
+        let header: [String: Any] = ["musicResponsiveHeaderRenderer": [
+            "title": ["runs": [["text": "Teh Hijau"]]],
+            "subtitle": ["runs": [["text": "Single"]]],
+            "straplineTextOne": ["runs": [["text": "Tulus"]]]
+        ]]
+        let json: [String: Any] = ["contents": ["twoColumnBrowseResultsRenderer": [
+            "tabs": [["tabRenderer": ["content": ["sectionListRenderer": ["contents": [header]]]]]],
+            "secondaryContents": ["sectionListRenderer": ["contents": [["musicShelfRenderer": ["contents": [row]]]]]]
+        ]]]
+        let tracks = BrowseParser.parseTrackList(from: json)
+        XCTAssertEqual(tracks.first?.artist, "Tulus")
+        XCTAssertEqual(tracks.first?.durationSeconds, 213)
+    }
+
     func testResultIsUnchangedWithoutOfficialSongs() {
         let lead = SearchLeadResult(topResult: songHit(official[1]))
         XCTAssertEqual(lead.refined(query: "pelangi", officialSongs: []), lead)

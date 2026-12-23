@@ -217,7 +217,9 @@ public enum SearchParser {
         guard !title.isEmpty else { return nil }
 
         let subtitleRuns = flexColumnRuns(columns, at: 1)
-        let (artist, album, duration) = parseSubtitleRuns(subtitleRuns)
+        let (artist, album, subtitleDuration) = parseSubtitleRuns(subtitleRuns)
+        // Album, artist and playlist rows carry the duration in a fixed column instead.
+        let duration = subtitleDuration > 0 ? subtitleDuration : fixedColumnDuration(renderer)
 
         let artworkURL = extractBestThumbnailURL(from: renderer)
         let isExplicit = hasExplicitBadge(in: renderer)
@@ -276,6 +278,18 @@ public enum SearchParser {
             }
         }
         return nil
+    }
+
+    private static func fixedColumnDuration(_ renderer: [String: Any]) -> Double {
+        let columns = renderer["fixedColumns"] as? [[String: Any]] ?? []
+        for column in columns {
+            let cell = column["musicResponsiveListItemFixedColumnRenderer"] as? [String: Any]
+            let runs = (cell?["text"] as? [String: Any])?["runs"] as? [[String: Any]] ?? []
+            if let duration = parseDuration(joinText(runs)) {
+                return duration
+            }
+        }
+        return 0
     }
 
     private static func flexColumnRuns(_ columns: [[String: Any]], at index: Int) -> [[String: Any]] {

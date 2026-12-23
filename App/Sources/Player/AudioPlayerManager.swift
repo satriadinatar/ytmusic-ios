@@ -24,6 +24,8 @@ final class AudioPlayerManager {
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var radioExtension: Task<Void, Error>? = nil
     private static let lowQueueThreshold = 5
+    private var consecutiveFailures = 0
+    private static let maxSkips = 3
     private var lastHandledEndItemID: ObjectIdentifier? = nil
     private var resolveTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
@@ -180,6 +182,7 @@ final class AudioPlayerManager {
         activeRadioChipTitle = nil
         activeStationName = nil
         cancelRadioExtension()
+        consecutiveFailures = 0
         var list = tracks
         if !list.contains(where: { $0.id == track.id }) {
             list.insert(track, at: 0)
@@ -196,6 +199,7 @@ final class AudioPlayerManager {
         activeRadioChipTitle = nil
         activeStationName = "Radio"
         cancelRadioExtension()
+        consecutiveFailures = 0
         queueController.setQueue([track], startingAt: track.id)
         logQueue("start radio")
         loadAndPlay(track: track)
@@ -696,10 +700,7 @@ final class AudioPlayerManager {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
-                self.isLoadingStream = false
-                self.isPlaying = false
-                self.errorMessage = error.localizedDescription
-                self.updateNowPlayingInfo()
+                self.skipUnplayableTrack(error: error)
             }
         }
     }
@@ -753,6 +754,7 @@ final class AudioPlayerManager {
                 guard let self else { return }
                 switch observedItem.status {
                 case .readyToPlay:
+                    self.consecutiveFailures = 0
                     self.isLoadingStream = false
                     let itemSeconds = observedItem.duration.seconds
                     if itemSeconds.isFinite && itemSeconds > 0 {
@@ -796,9 +798,24 @@ final class AudioPlayerManager {
             }
         }
 
+        skipUnplayableTrack(error: error)
+    }
+
+    /// A song that will not load must not stop the station. Gives up after a few in a row,
+    /// or at once when the phone is offline.
+    private func skipUnplayableTrack(error: Error?) {
+        logFailure("playback failed", error)
+        consecutiveFailures += 1
+        let isOffline = (error as? URLError)?.code == .notConnectedToInternet
+
+        if !isOffline, consecutiveFailures <= Self.maxSkips, repeatMode != .one {
+            playNext(manual: false)
+            errorMessage = "Skipped a song that could not be played."
+            return
+        }
+
         isLoadingStream = false
         isPlaying = false
-        logFailure("playback failed", error)
         errorMessage = error?.localizedDescription ?? "Playback failed."
         endTransitionBackgroundTask()
         updateNowPlayingInfo()

@@ -69,7 +69,17 @@ final class DownloadManager {
                     throw InnerTubeError.httpStatus(http.statusCode, "Audio download failed.")
                 }
 
-                _ = try self.store.moveDownloadedAudio(from: tempURL, for: track)
+                // Offline playback needs a known duration to reject AVPlayer's doubled one.
+                let saved = track.durationSeconds > 0 ? track : Track(
+                    id: track.id,
+                    title: track.title,
+                    artist: track.artist,
+                    album: track.album,
+                    durationSeconds: stream.durationSeconds,
+                    artworkURL: track.artworkURL,
+                    isExplicit: track.isExplicit
+                )
+                _ = try self.store.moveDownloadedAudio(from: tempURL, for: saved)
                 self.downloadedTracks = self.store.allTracks()
 
                 // Also prefetch & cache synced lyrics so lyrics work offline too

@@ -272,6 +272,7 @@ public enum BrowseParser {
            let sectionList = secondary["sectionListRenderer"] as? [String: Any],
            let sections = sectionList["contents"] as? [[String: Any]] {
             collectTracks(from: sections, into: &tracks, seen: &seen)
+            tracks = filledFromAlbumHeader(tracks, twoColumn: twoCol)
         }
 
         // Standard single-column browse layout (Liked Songs, History, older playlists)
@@ -291,6 +292,37 @@ public enum BrowseParser {
     }
 
     // MARK: - Internal Helpers
+
+    /// Album pages name the artist and cover once, in the header, not on every row.
+    private static func filledFromAlbumHeader(_ tracks: [Track], twoColumn: [String: Any]) -> [Track] {
+        let tab = (twoColumn["tabs"] as? [[String: Any]])?.first?["tabRenderer"] as? [String: Any]
+        let list = (tab?["content"] as? [String: Any])?["sectionListRenderer"] as? [String: Any]
+        let sections = list?["contents"] as? [[String: Any]] ?? []
+        guard let header = sections.lazy
+            .compactMap({ $0["musicResponsiveHeaderRenderer"] as? [String: Any] })
+            .first
+        else { return tracks }
+
+        // Playlists have this header too, but their owner is not the artist of the songs.
+        let kind = extractText(header["subtitle"])
+        guard ["Album", "Single", "EP"].contains(where: { kind.hasPrefix($0) }) else { return tracks }
+
+        let artist = extractText(header["straplineTextOne"])
+        let title = extractText(header["title"])
+        let cover = extractBestThumbnail(from: header)
+
+        return tracks.map { track in
+            Track(
+                id: track.id,
+                title: track.title,
+                artist: track.artist == "Unknown Artist" && !artist.isEmpty ? artist : track.artist,
+                album: track.album ?? (title.isEmpty ? nil : title),
+                durationSeconds: track.durationSeconds,
+                artworkURL: track.artworkURL ?? cover,
+                isExplicit: track.isExplicit
+            )
+        }
+    }
 
     private static func collectTracks(from sections: [[String: Any]], into tracks: inout [Track], seen: inout Set<String>) {
         for section in sections {

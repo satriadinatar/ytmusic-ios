@@ -179,7 +179,15 @@ public actor InnerTubeClient {
             ],
             requiresAuth: false
         )
-        return BrowseParser.parseCharts(from: json)
+        let charts = BrowseParser.parseCharts(from: json)
+        guard charts.topSongs.isEmpty else { return charts }
+
+        // The charts page now lists only playlists; take the songs from the Top 100 one.
+        let chart = charts.playlists.first { $0.title.contains("Top 100") } ?? charts.playlists.first
+        guard let chart, case .playlist(let browseId) = chart.kind else { return charts }
+        // Without the songs, the playlist cards are still usable.
+        let songs = (try? await fetchPlaylistTracks(browseId: browseId)) ?? []
+        return ChartsResult(topSongs: songs, playlists: charts.playlists)
     }
 
     /// Fetches YouTube Music's own Lyrics tab (`/next` -> `MPLYt_...` -> `/browse`) as a reliable fallback.
