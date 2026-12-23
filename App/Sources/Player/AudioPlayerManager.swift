@@ -184,6 +184,7 @@ final class AudioPlayerManager {
             list.insert(track, at: 0)
         }
         queueController.setQueue(list, startingAt: track.id)
+        logQueue("play list")
         loadAndPlay(track: track)
     }
 
@@ -195,6 +196,7 @@ final class AudioPlayerManager {
         activeStationName = "Radio"
         cancelRadioExtension()
         queueController.setQueue([track], startingAt: track.id)
+        logQueue("start radio")
         loadAndPlay(track: track)
 
         let seedId = track.id
@@ -211,11 +213,13 @@ final class AudioPlayerManager {
                 for candidate in page.tracks where !existingIds.contains(candidate.id) {
                     self.queueController.append(candidate, isRecommended: true)
                 }
+                self.logQueue("radio loaded fetched=\(page.tracks.count) chips=\(page.chips.count)")
                 self.prefetchedForTrackId = nil
                 self.updateNowPlayingInfo()
             } catch {
                 // The selected song keeps playing; say why nothing follows it.
                 guard !Task.isCancelled else { return }
+                self.logFailure("radio load failed", error)
                 self.errorMessage = "Could not load radio: \(error.localizedDescription)"
             }
         }
@@ -255,7 +259,9 @@ final class AudioPlayerManager {
                     self.queueController.replaceUpcoming(with: tracks, isRecommended: true)
                     self.prefetchedForTrackId = nil
                 }
+                self.logQueue("chip \(chip.title) fetched=\(page.tracks.count) used=\(tracks.count)")
             } catch {
+                self.logFailure("chip failed", error)
                 self.errorMessage = "Radio filter failed: \(error.localizedDescription)"
             }
         }
@@ -410,6 +416,7 @@ final class AudioPlayerManager {
             continueWithRadio(manual: manual)
             return
         }
+        logQueue("next manual=\(manual)")
         loadAndPlay(track: track)
         topUpRadioIfNeeded()
     }
@@ -423,6 +430,7 @@ final class AudioPlayerManager {
             return
         }
 
+        logQueue("end of queue manual=\(manual)")
         beginTransitionBackgroundTask()
         let request = extendQueueWithRadio(seed: seed)
         Task { [weak self] in
@@ -457,6 +465,7 @@ final class AudioPlayerManager {
             for track in radio where !existingIds.contains(track.id) {
                 self.queueController.append(track, isRecommended: true)
             }
+            self.logQueue("radio extended fetched=\(radio.count)")
         }
         radioExtension = task
         return task
@@ -488,6 +497,7 @@ final class AudioPlayerManager {
 
     private func stopAtEndOfQueue(manual: Bool, reason: String) {
         errorMessage = reason
+        logQueue("stopped at end of queue manual=\(manual)")
         // After a manual Next the current song is still playing.
         if !manual {
             isPlaying = false
@@ -502,6 +512,7 @@ final class AudioPlayerManager {
               let track = queueController.select(index: nextIdx)
         else { return }
         prefetchedForTrackId = nil
+        logQueue("roulette roll")
         loadAndPlay(track: track)
         topUpRadioIfNeeded()
     }
@@ -523,16 +534,19 @@ final class AudioPlayerManager {
     func toggleShuffle() {
         queueController.toggleShuffle()
         prefetchedForTrackId = nil
+        logQueue("shuffle changed")
     }
 
     func cycleShuffleMode() {
         queueController.cycleShuffleMode()
         prefetchedForTrackId = nil
+        logQueue("shuffle changed")
     }
 
     func setShuffleMode(_ mode: ShuffleMode) {
         queueController.setShuffleMode(mode)
         prefetchedForTrackId = nil
+        logQueue("shuffle changed")
     }
 
     func enableSmartShuffle() {
@@ -783,9 +797,26 @@ final class AudioPlayerManager {
 
         isLoadingStream = false
         isPlaying = false
+        logFailure("playback failed", error)
         errorMessage = error?.localizedDescription ?? "Playback failed."
         endTransitionBackgroundTask()
         updateNowPlayingInfo()
+    }
+
+    /// Queue state for debugging over USB (`scripts/ios-logs.sh`). Counts and modes only:
+    /// no titles, search text, or account data.
+    private func logQueue(_ event: String) {
+        let summary = "\(event) | size=\(queueController.items.count) index=\(queueController.currentIndex ?? -1) "
+            + "unplayed=\(queueController.unplayedCount) shuffle=\(queueController.shuffleMode.rawValue) "
+            + "station=\(activeStationName != nil)"
+        Self.logger.notice("\(summary, privacy: .public)")
+    }
+
+    /// Logs only the error's domain and code, since descriptions can carry URLs.
+    private func logFailure(_ event: String, _ error: Error?) {
+        let domain = (error as NSError?)?.domain ?? "none"
+        let code = (error as NSError?)?.code ?? 0
+        Self.logger.error("\(event, privacy: .public) | domain=\(domain, privacy: .public) code=\(code, privacy: .public)")
     }
 
     private func beginTransitionBackgroundTask() {
