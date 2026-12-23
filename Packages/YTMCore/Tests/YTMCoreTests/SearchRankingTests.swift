@@ -64,6 +64,46 @@ final class SearchRankingTests: XCTestCase {
         XCTAssertEqual(result.map(\.id), ["s1", "s2", "a"])
     }
 
+    func testRadioKeepsOfficialMusicVideosAndDropsUploads() {
+        func item(_ id: String, _ type: String) -> [String: Any] {
+            ["playlistPanelVideoRenderer": [
+                "videoId": id,
+                "title": ["runs": [["text": id]]],
+                "navigationEndpoint": ["watchEndpoint": ["watchEndpointMusicSupportedConfigs": [
+                    "watchEndpointMusicConfig": ["musicVideoType": "MUSIC_VIDEO_TYPE_\(type)"]
+                ]]]
+            ]]
+        }
+        let json: [String: Any] = ["continuationContents": ["playlistPanelContinuation": [
+            "contents": [item("song", "ATV"), item("video", "OMV"), item("upload", "UGC")]
+        ]]]
+        XCTAssertEqual(SearchParser.parseRadioPage(from: json).tracks.map(\.id), ["song", "video"])
+    }
+
+    func testTurningShuffleOffKeepsRadioSongs() {
+        var queue = QueueController()
+        queue.setQueue([track("seed", "Seed", "A")], startingAt: "seed")
+        for id in ["r1", "r2", "r3"] {
+            queue.append(track(id, id, id), isRecommended: true)
+        }
+        queue.setShuffleMode(.smartSpread)
+        queue.setShuffleMode(.roulette)
+        queue.setShuffleMode(.off)
+        XCTAssertEqual(queue.tracks.first?.id, "seed")
+        XCTAssertEqual(Set(queue.tracks.map(\.id)), ["seed", "r1", "r2", "r3"])
+    }
+
+    func testUnplayedCountRunsDownInRoulette() {
+        var queue = QueueController()
+        queue.setQueue([track("a", "a", "a"), track("b", "b", "b"), track("c", "c", "c")], startingAt: "a")
+        queue.setShuffleMode(.roulette)
+        XCTAssertEqual(queue.unplayedCount, 2)
+        _ = queue.select(index: 2)
+        XCTAssertEqual(queue.unplayedCount, 1)
+        _ = queue.select(index: 1)
+        XCTAssertEqual(queue.unplayedCount, 0)
+    }
+
     func testResultIsUnchangedWithoutOfficialSongs() {
         let lead = SearchLeadResult(topResult: songHit(official[1]))
         XCTAssertEqual(lead.refined(query: "pelangi", officialSongs: []), lead)

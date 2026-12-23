@@ -92,19 +92,20 @@ public enum SearchParser {
         }
 
         let items = panel["contents"] as? [[String: Any]] ?? []
-        let parsed: [(track: Track, isVideo: Bool)] = items.compactMap { item in
+        let parsed: [(track: Track, isUpload: Bool)] = items.compactMap { item in
             let wrapped = ((item["playlistPanelVideoWrapperRenderer"] as? [String: Any])?["primaryRenderer"] as? [String: Any])?["playlistPanelVideoRenderer"] as? [String: Any]
             guard let renderer = wrapped ?? (item["playlistPanelVideoRenderer"] as? [String: Any]),
                   let track = parsePanelVideoRenderer(renderer)
             else {
                 return nil
             }
-            return (track, isMusicVideo(renderer))
+            return (track, isUserUpload(renderer))
         }
 
-        // Prefer official songs (ATV) over music videos/UGC unless the whole radio is videos-only
-        let hasAudioSongs = parsed.contains { !$0.isVideo }
-        let filtered = hasAudioSongs ? parsed.filter { !$0.isVideo } : parsed
+        // Drop user uploads (UGC) unless the radio has nothing else. Official music videos
+        // (OMV) stay: they are often most of a chip's radio, and only their audio plays.
+        let hasOfficial = parsed.contains { !$0.isUpload }
+        let filtered = hasOfficial ? parsed.filter { !$0.isUpload } : parsed
 
         let continuations = panel["continuations"] as? [[String: Any]] ?? []
         let nextToken = continuations.compactMap { cont -> String? in
@@ -195,13 +196,13 @@ public enum SearchParser {
         )
     }
 
-    private static func isMusicVideo(_ renderer: [String: Any]) -> Bool {
+    private static func isUserUpload(_ renderer: [String: Any]) -> Bool {
         let nav = renderer["navigationEndpoint"] as? [String: Any]
         let watch = nav?["watchEndpoint"] as? [String: Any]
         let configs = watch?["watchEndpointMusicSupportedConfigs"] as? [String: Any]
         let musicConfig = configs?["watchEndpointMusicConfig"] as? [String: Any]
         let videoType = musicConfig?["musicVideoType"] as? String
-        return videoType == "MUSIC_VIDEO_TYPE_OMV" || videoType == "MUSIC_VIDEO_TYPE_UGC"
+        return videoType == "MUSIC_VIDEO_TYPE_UGC"
     }
 
     /// Parses a `musicResponsiveListItemRenderer` representing a song into a `Track`.

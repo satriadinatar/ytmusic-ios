@@ -22,6 +22,8 @@ final class AudioPlayerManager {
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var radioExtension: Task<Void, Error>? = nil
+    private static let lowQueueThreshold = 5
     private var lastHandledEndItemID: ObjectIdentifier? = nil
     private var resolveTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
@@ -176,6 +178,7 @@ final class AudioPlayerManager {
         radioSeedTask?.cancel()
         activeRadioChipTitle = nil
         activeStationName = nil
+        cancelRadioExtension()
         var list = tracks
         if !list.contains(where: { $0.id == track.id }) {
             list.insert(track, at: 0)
@@ -190,6 +193,7 @@ final class AudioPlayerManager {
         radioSeedTask?.cancel()
         activeRadioChipTitle = nil
         activeStationName = "Radio"
+        cancelRadioExtension()
         queueController.setQueue([track], startingAt: track.id)
         loadAndPlay(track: track)
 
@@ -210,7 +214,9 @@ final class AudioPlayerManager {
                 self.prefetchedForTrackId = nil
                 self.updateNowPlayingInfo()
             } catch {
-                // Non-fatal: the selected song continues playing normally
+                // The selected song keeps playing; say why nothing follows it.
+                guard !Task.isCancelled else { return }
+                self.errorMessage = "Could not load radio: \(error.localizedDescription)"
             }
         }
     }
@@ -237,8 +243,16 @@ final class AudioPlayerManager {
                 if !page.chips.isEmpty {
                     self.radioChips = page.chips
                 }
-                if !page.tracks.isEmpty {
-                    self.queueController.replaceUpcoming(with: page.tracks, isRecommended: true)
+                var tracks = page.tracks
+                // Some filters return only a handful of songs; fill up with the plain radio.
+                if tracks.count < 10 {
+                    let more = try await self.api.fetchRadioTracks(videoId: seed.id, limit: 25)
+                    let known = Set(tracks.map(\.id))
+                    tracks += more.filter { !known.contains($0.id) }
+                }
+                if !tracks.isEmpty {
+                    self.cancelRadioExtension()
+                    self.queueController.replaceUpcoming(with: tracks, isRecommended: true)
                     self.prefetchedForTrackId = nil
                 }
             } catch {
@@ -270,6 +284,7 @@ final class AudioPlayerManager {
                 if shuffle {
                     pool = DitheredShuffle.shuffle(pool)
                 }
+                self.cancelRadioExtension()
                 self.queueController.setQueue(pool, startingAt: pool.first?.id)
                 self.queueController.setShuffleMode(.roulette)
                 self.prefetchedForTrackId = nil
@@ -325,6 +340,7 @@ final class AudioPlayerManager {
                 }
                 let shuffled = DitheredShuffle.shuffle(tracks)
                 self.activeStationName = mixCard.title
+                self.cancelRadioExtension()
                 self.queueController.setQueue(shuffled, startingAt: shuffled.first?.id)
                 self.prefetchedForTrackId = nil
                 if let first = self.queueController.currentTrack {
@@ -339,6 +355,7 @@ final class AudioPlayerManager {
     func playTrack(at index: Int) {
         guard let track = queueController.select(index: index) else { return }
         loadAndPlay(track: track)
+        topUpRadioIfNeeded()
     }
 
     func playNextInQueue(_ track: Track) {
@@ -389,8 +406,94 @@ final class AudioPlayerManager {
         }
         guard let nextIdx = queueController.nextIndex(manual: manual),
               let track = queueController.select(index: nextIdx)
-        else { return }
+        else {
+            continueWithRadio(manual: manual)
+            return
+        }
         loadAndPlay(track: track)
+        topUpRadioIfNeeded()
+    }
+
+    /// Runs when the queue is out of songs, whether the last one ended or Next was pressed:
+    /// appends the current song's radio and moves on.
+    private func continueWithRadio(manual: Bool) {
+        guard let seed = currentTrack else {
+            isPlaying = false
+            updateNowPlayingInfo()
+            return
+        }
+
+        beginTransitionBackgroundTask()
+        let request = extendQueueWithRadio(seed: seed)
+        Task { [weak self] in
+            do {
+                try await request.value
+                // Another song was picked while the radio was loading.
+                guard let self, self.currentTrack?.id == seed.id else { return }
+                guard self.queueController.nextIndex(manual: manual) != nil else {
+                    self.stopAtEndOfQueue(manual: manual, reason: "No more songs found for this radio.")
+                    return
+                }
+                self.playNext(manual: manual)
+            } catch is CancellationError {
+                // A new queue replaced this one.
+            } catch {
+                self?.stopAtEndOfQueue(manual: manual, reason: "Could not load more songs: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Appends the radio of `seed` to the queue. Callers arriving while a request is in
+    /// flight share it.
+    private func extendQueueWithRadio(seed: Track) -> Task<Void, Error> {
+        if let radioExtension { return radioExtension }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            // A cancelled request must not clear the one that replaced it.
+            defer { if !Task.isCancelled { self.radioExtension = nil } }
+            let radio = try await self.api.fetchRadioTracks(videoId: seed.id, limit: 25)
+            try Task.checkCancellation()
+            let existingIds = Set(self.queueController.tracks.map(\.id))
+            for track in radio where !existingIds.contains(track.id) {
+                self.queueController.append(track, isRecommended: true)
+            }
+        }
+        radioExtension = task
+        return task
+    }
+
+    /// Keeps a radio station endless, including in Roulette, which would otherwise keep
+    /// looping the same few songs.
+    private func topUpRadioIfNeeded() {
+        guard activeStationName != nil,
+              queueController.unplayedCount < Self.lowQueueThreshold,
+              let seed = currentTrack
+        else { return }
+        let request = extendQueueWithRadio(seed: seed)
+        Task { [weak self] in
+            do {
+                try await request.value
+            } catch is CancellationError {
+                // A new queue replaced this one.
+            } catch {
+                self?.errorMessage = "Could not load more songs: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func cancelRadioExtension() {
+        radioExtension?.cancel()
+        radioExtension = nil
+    }
+
+    private func stopAtEndOfQueue(manual: Bool, reason: String) {
+        errorMessage = reason
+        // After a manual Next the current song is still playing.
+        if !manual {
+            isPlaying = false
+        }
+        endTransitionBackgroundTask()
+        updateNowPlayingInfo()
     }
 
     /// Jumps immediately to a random unplayed track in the queue (used by Roulette mode & Dice button).
@@ -400,6 +503,7 @@ final class AudioPlayerManager {
         else { return }
         prefetchedForTrackId = nil
         loadAndPlay(track: track)
+        topUpRadioIfNeeded()
     }
 
     func playPrevious() {
@@ -847,41 +951,7 @@ final class AudioPlayerManager {
             return
         }
 
-        if queueController.nextIndex(manual: false) != nil {
-            playNext(manual: false)
-            return
-        }
-
-        // End of queue with repeat off: auto-fetch YouTube Music Radio so playback continues seamlessly
-        guard let seed = currentTrack else {
-            isPlaying = false
-            updateNowPlayingInfo()
-            return
-        }
-
-        beginTransitionBackgroundTask()
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let radio = try await self.api.fetchRadioTracks(videoId: seed.id, limit: 15)
-                let existingIds = Set(self.queueController.tracks.map(\.id))
-                let fresh = radio.filter { !existingIds.contains($0.id) }
-                if !fresh.isEmpty {
-                    for track in fresh {
-                        self.queueController.append(track)
-                    }
-                    self.playNext(manual: false)
-                } else {
-                    self.isPlaying = false
-                    self.endTransitionBackgroundTask()
-                    self.updateNowPlayingInfo()
-                }
-            } catch {
-                self.isPlaying = false
-                self.endTransitionBackgroundTask()
-                self.updateNowPlayingInfo()
-            }
-        }
+        playNext(manual: false)
     }
 
     private func observeAudioNotifications() {

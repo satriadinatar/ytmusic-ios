@@ -88,6 +88,17 @@ public struct QueueController: Equatable, Sendable {
         currentItem?.track
     }
 
+    /// Songs still to come before the queue runs out, or before Roulette starts repeating.
+    public var unplayedCount: Int {
+        guard let idx = currentIndex else { return 0 }
+        if shuffleMode == .roulette {
+            let visited = Set(recentRouletteItemIDs)
+            let activeId = currentItem?.id
+            return items.filter { !visited.contains($0.id) && $0.id != activeId }.count
+        }
+        return items.count - idx - 1
+    }
+
     public var upcomingTrack: Track? {
         guard let nextIdx = nextIndex(manual: false), items.indices.contains(nextIdx) else {
             return nil
@@ -238,7 +249,8 @@ public struct QueueController: Equatable, Sendable {
             currentIndex = items.isEmpty ? nil : 0
         }
         recentRouletteItemIDs = currentItem.map { [$0.id] } ?? []
-        isSmartShuffle = isRecommended
+        // A new radio is not an interleave that "Turn Off Smart" should strip.
+        isSmartShuffle = false
     }
 
     public mutating func setShuffleMode(_ mode: ShuffleMode) {
@@ -253,12 +265,12 @@ public struct QueueController: Equatable, Sendable {
         switch mode {
         case .off:
             shuffleMode = .off
-            isSmartShuffle = false
-            var restored = originalItems
-            if let activeItem, !restored.contains(where: { $0.id == activeItem.id }) {
-                restored.insert(activeItem, at: 0)
-            }
-            items = restored
+            // Restore the original order. Radio and recommended songs were never part of
+            // it, so keep them after it instead of dropping them.
+            let present = Set(items.map(\.id))
+            let original = originalItems.filter { present.contains($0.id) }
+            let originalIds = Set(original.map(\.id))
+            items = original + items.filter { !originalIds.contains($0.id) }
             if let activeItem {
                 currentIndex = items.firstIndex(where: { $0.id == activeItem.id }) ?? (items.isEmpty ? nil : 0)
             }
