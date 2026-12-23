@@ -23,7 +23,7 @@ targets:
       properties:
         CFBundleDisplayName: JstMusic
         CFBundleShortVersionString: "0.4.3"
-        CFBundleVersion: "13"
+        CFBundleVersion: "14"
         UILaunchScreen:
           UIColorName: ""
           UIImageName: ""

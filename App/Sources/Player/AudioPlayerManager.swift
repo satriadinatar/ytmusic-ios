@@ -118,8 +118,9 @@ final class AudioPlayerManager {
     var isSmartShuffle: Bool { queueController.isSmartShuffle }
     var repeatMode: RepeatMode { queueController.repeatMode }
 
+    /// Always true while a song is loaded: past the last one, Next continues with radio.
     var hasNext: Bool {
-        queueController.nextIndex(manual: true) != nil
+        currentTrack != nil
     }
 
     var hasPrevious: Bool {
