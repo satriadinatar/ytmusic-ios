@@ -25,6 +25,7 @@ final class AudioPlayerManager {
     private var lastHandledEndItemID: ObjectIdentifier? = nil
     private var resolveTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
+    private var radioSeedTask: Task<Void, Never>?
     private static let logger = Logger(subsystem: "com.satriadinatar.ytmios", category: "JstMusic")
 
     private var artworkTask: Task<Void, Never>?
@@ -166,12 +167,41 @@ final class AudioPlayerManager {
     // MARK: - Queue Operations
 
     func play(track: Track, in tracks: [Track]) {
+        radioSeedTask?.cancel()
         var list = tracks
         if !list.contains(where: { $0.id == track.id }) {
             list.insert(track, at: 0)
         }
         queueController.setQueue(list, startingAt: track.id)
         loadAndPlay(track: track)
+    }
+
+    /// Plays `track` immediately (zero-wait) and populates the queue with matching YouTube Music
+    /// Radio tracks in the background — ideal when starting playback from Search.
+    func playSongAndStartRadio(_ track: Track) {
+        radioSeedTask?.cancel()
+        queueController.setQueue([track], startingAt: track.id)
+        loadAndPlay(track: track)
+
+        let seedId = track.id
+        radioSeedTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let radio = try await self.api.fetchRadioTracks(videoId: seedId, limit: 25)
+                guard !Task.isCancelled,
+                      self.queueController.tracks.first?.id == seedId
+                else { return }
+
+                let existingIds = Set(self.queueController.tracks.map(\.id))
+                for candidate in radio where !existingIds.contains(candidate.id) {
+                    self.queueController.append(candidate, isRecommended: true)
+                }
+                self.prefetchedForTrackId = nil
+                self.updateNowPlayingInfo()
+            } catch {
+                // Non-fatal: the selected song continues playing normally
+            }
+        }
     }
 
     func playTrack(at index: Int) {

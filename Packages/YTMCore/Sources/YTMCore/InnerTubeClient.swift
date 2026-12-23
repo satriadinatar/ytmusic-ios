@@ -343,23 +343,84 @@ public actor InnerTubeClient {
 
     // MARK: - Search (WEB_REMIX)
 
+    /// Fetches live search query autocomplete suggestions and top hits from `music/get_search_suggestions`.
+    public func fetchSearchSuggestions(input: String) async throws -> SearchSuggestionsResult {
+        let json = try await postWebRemix(
+            path: "music/get_search_suggestions",
+            extraBody: ["input": input],
+            requiresAuth: false
+        )
+        return SearchParser.parseSuggestions(from: json)
+    }
+
+    /// Runs an unfiltered search returning Top Result, spelling hints, songs, artists, albums, and playlists.
+    public func searchLead(query: String) async throws -> SearchLeadResult {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return SearchLeadResult() }
+        let json = try await postWebRemix(
+            path: "search",
+            extraBody: ["query": trimmed],
+            requiresAuth: false
+        )
+        return SearchParser.parseSearchLead(from: json)
+    }
+
     /// Searches YouTube Music songs using the `WEB_REMIX` client (authenticated when signed in).
     public func searchSongs(query: String, continuation: String? = nil) async throws -> SearchPage {
+        try await searchTrackFilter(query: query, params: SearchFilter.songs.innerTubeParams ?? Self.songsSearchParams, continuation: continuation)
+    }
+
+    /// Searches YouTube Music videos using the `WEB_REMIX` client.
+    public func searchVideos(query: String, continuation: String? = nil) async throws -> SearchPage {
+        try await searchTrackFilter(query: query, params: SearchFilter.videos.innerTubeParams ?? "", continuation: continuation)
+    }
+
+    /// Searches Artists, Albums, or Playlists with continuation pagination.
+    public func searchCards(query: String, filter: SearchFilter, continuation: String? = nil) async throws -> SearchCardsPage {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || continuation != nil else {
+            return SearchCardsPage(items: [], continuation: nil)
+        }
+        var extra: [String: Any] = [:]
+        var querySuffix = ""
+        if let token = continuation {
+            extra["continuation"] = token
+            if let encoded = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+                querySuffix = "&ctoken=\(encoded)&continuation=\(encoded)"
+            }
+        } else {
+            extra["query"] = trimmed
+            if let params = filter.innerTubeParams {
+                extra["params"] = params
+            }
+        }
+        let json = try await postWebRemix(
+            path: "search",
+            querySuffix: querySuffix,
+            extraBody: extra,
+            requiresAuth: false
+        )
+        return SearchParser.parseSearchCardsPage(from: json)
+    }
+
+    private func searchTrackFilter(query: String, params: String, continuation: String?) async throws -> SearchPage {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || continuation != nil else {
             return SearchPage(tracks: [], continuation: nil)
         }
 
         var querySuffix = ""
-        if let token = continuation,
-           let encoded = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            querySuffix = "&ctoken=\(encoded)&continuation=\(encoded)"
-        }
-
         var extra: [String: Any] = [:]
-        if continuation == nil {
+        if let token = continuation {
+            extra["continuation"] = token
+            if let encoded = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+                querySuffix = "&ctoken=\(encoded)&continuation=\(encoded)"
+            }
+        } else {
             extra["query"] = trimmed
-            extra["params"] = Self.songsSearchParams
+            if !params.isEmpty {
+                extra["params"] = params
+            }
         }
 
         let json = try await postWebRemix(

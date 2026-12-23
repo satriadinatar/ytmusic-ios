@@ -25,41 +25,13 @@ public struct RadioPage: Equatable, Sendable {
 /// Parses YouTube Music `WEB_REMIX` `/search` JSON payloads into `[Track]`.
 public enum SearchParser {
     public static func parseSearchPage(from json: [String: Any]) -> SearchPage {
-        var rows: [[String: Any]] = []
-        var continuationToken: String? = nil
-
-        // Primary tabbed search response
-        if let contents = json["contents"] as? [String: Any],
-           let tabbed = contents["tabbedSearchResultsRenderer"] as? [String: Any],
-           let tabs = tabbed["tabs"] as? [[String: Any]],
-           let firstTab = tabs.first?["tabRenderer"] as? [String: Any],
-           let tabContent = firstTab["content"] as? [String: Any],
-           let sectionList = tabContent["sectionListRenderer"] as? [String: Any],
-           let sections = sectionList["contents"] as? [[String: Any]] {
-            for section in sections {
-                guard let shelf = section["musicShelfRenderer"] as? [String: Any] else { continue }
-                if let items = shelf["contents"] as? [[String: Any]] {
-                    rows.append(contentsOf: items)
-                }
-                if continuationToken == nil {
-                    continuationToken = extractContinuation(from: shelf)
-                }
-            }
-        } else if let contContents = json["continuationContents"] as? [String: Any],
-                  let shelf = contContents["musicShelfContinuation"] as? [String: Any] {
-            if let items = shelf["contents"] as? [[String: Any]] {
-                rows.append(contentsOf: items)
-            }
-            continuationToken = extractContinuation(from: shelf)
-        }
-
+        let (rows, continuationToken) = extractSearchRowsAndContinuation(from: json)
         let tracks = rows.compactMap { row -> Track? in
             guard let renderer = row["musicResponsiveListItemRenderer"] as? [String: Any] else {
                 return nil
             }
             return parseSongRow(renderer)
         }
-
         return SearchPage(tracks: tracks, continuation: continuationToken)
     }
 
@@ -344,16 +316,5 @@ public enum SearchParser {
             }
             return iconType == "MUSIC_EXPLICIT_BADGE"
         }
-    }
-
-    private static func extractContinuation(from shelf: [String: Any]) -> String? {
-        guard let continuations = shelf["continuations"] as? [[String: Any]],
-              let first = continuations.first,
-              let nextData = first["nextContinuationData"] as? [String: Any],
-              let token = nextData["continuation"] as? String
-        else {
-            return nil
-        }
-        return token
     }
 }
