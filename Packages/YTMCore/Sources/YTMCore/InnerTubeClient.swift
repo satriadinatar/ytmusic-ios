@@ -266,7 +266,7 @@ public actor InnerTubeClient {
             extraBody: ["browseId": "FEmusic_liked_videos"],
             requiresAuth: true
         )
-        return BrowseParser.parseTrackList(from: json)
+        return try await allTracks(startingWith: json)
     }
 
     /// Fetches the signed-in user's listening history (`FEmusic_history`).
@@ -279,7 +279,7 @@ public actor InnerTubeClient {
             ],
             requiresAuth: true
         )
-        return BrowseParser.parseTrackList(from: json)
+        return try await allTracks(startingWith: json)
     }
 
     /// Fetches tracks for a playlist (`VL...`) or album (`MPREb_...`) browseId.
@@ -289,7 +289,31 @@ public actor InnerTubeClient {
             extraBody: ["browseId": browseId],
             requiresAuth: false
         )
-        return BrowseParser.parseTrackList(from: json)
+        return try await allTracks(startingWith: json)
+    }
+
+    /// Long lists arrive in pages of about 100; follows them until the list ends.
+    private func allTracks(startingWith json: [String: Any]) async throws -> [Track] {
+        var tracks = BrowseParser.parseTrackList(from: json)
+        var seen = Set(tracks.map(\.id))
+        var token = BrowseParser.trackListContinuation(from: json)
+        var pages = 0
+        while let current = token, pages < 30 {
+            let encoded = current.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? current
+            let next = try await postWebRemix(
+                path: "browse",
+                querySuffix: "&ctoken=\(encoded)&continuation=\(encoded)",
+                extraBody: ["continuation": current],
+                requiresAuth: false
+            )
+            let page = BrowseParser.parseTrackListContinuation(from: next)
+            let fresh = page.tracks.filter { seen.insert($0.id).inserted }
+            guard !fresh.isEmpty else { break }
+            tracks += fresh
+            token = page.continuation
+            pages += 1
+        }
+        return tracks
     }
 
     /// Likes or removes like on a song for the signed-in account (`like/like` / `like/removelike`).

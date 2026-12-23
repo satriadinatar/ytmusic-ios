@@ -193,7 +193,7 @@ struct NowPlayingSheet: View {
                             }
                         }
 
-                        if let error = player.errorMessage {
+                        if let error = player.errorMessage ?? downloads.errorMessage {
                             Text(error)
                                 .font(.caption)
                                 .foregroundStyle(.red)

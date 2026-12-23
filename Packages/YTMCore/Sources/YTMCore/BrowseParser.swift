@@ -291,7 +291,51 @@ public enum BrowseParser {
         return tracks
     }
 
+    /// Token for the rows after the first page of a playlist or song list.
+    public static func trackListContinuation(from json: [String: Any]) -> String? {
+        let twoColumn = (json["contents"] as? [String: Any])?["twoColumnBrowseResultsRenderer"] as? [String: Any]
+        let secondary = (twoColumn?["secondaryContents"] as? [String: Any])?["sectionListRenderer"] as? [String: Any]
+        let sections = (secondary?["contents"] as? [[String: Any]] ?? []) + extractSections(from: json)
+        for section in sections {
+            guard let shelf = (section["musicPlaylistShelfRenderer"] ?? section["musicShelfRenderer"]) as? [String: Any]
+            else { continue }
+            if let token = continuationToken(in: shelf["contents"] as? [[String: Any]] ?? [], shelf: shelf) {
+                return token
+            }
+        }
+        return nil
+    }
+
+    /// Parses a follow-up page of `trackListContinuation`.
+    public static func parseTrackListContinuation(from json: [String: Any]) -> (tracks: [Track], continuation: String?) {
+        let actions = json["onResponseReceivedActions"] as? [[String: Any]] ?? []
+        var items = actions.flatMap {
+            ($0["appendContinuationItemsAction"] as? [String: Any])?["continuationItems"] as? [[String: Any]] ?? []
+        }
+        let contents = json["continuationContents"] as? [String: Any]
+        let shelf = (contents?["musicPlaylistShelfContinuation"] ?? contents?["musicShelfContinuation"]) as? [String: Any]
+        items += shelf?["contents"] as? [[String: Any]] ?? []
+
+        let tracks = items.compactMap { item in
+            (item["musicResponsiveListItemRenderer"] as? [String: Any]).flatMap(SearchParser.parseSongRow)
+        }
+        return (tracks, continuationToken(in: items, shelf: shelf ?? [:]))
+    }
+
     // MARK: - Internal Helpers
+
+    private static func continuationToken(in items: [[String: Any]], shelf: [String: Any]) -> String? {
+        for item in items {
+            let endpoint = (item["continuationItemRenderer"] as? [String: Any])?["continuationEndpoint"] as? [String: Any]
+            let direct = endpoint?["continuationCommand"] as? [String: Any]
+            let commands = (endpoint?["commandExecutorCommand"] as? [String: Any])?["commands"] as? [[String: Any]]
+            let nested = commands?.lazy.compactMap { $0["continuationCommand"] as? [String: Any] }.first
+            if let token = (direct ?? nested)?["token"] as? String, !token.isEmpty {
+                return token
+            }
+        }
+        return extractContinuation(from: shelf)
+    }
 
     /// Album pages name the artist and cover once, in the header, not on every row.
     private static func filledFromAlbumHeader(_ tracks: [Track], twoColumn: [String: Any]) -> [Track] {

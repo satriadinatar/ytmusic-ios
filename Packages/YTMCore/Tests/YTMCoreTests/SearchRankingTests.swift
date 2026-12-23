@@ -80,6 +80,44 @@ final class SearchRankingTests: XCTestCase {
         XCTAssertEqual(SearchParser.parseRadioPage(from: json).tracks.map(\.id), ["song", "video"])
     }
 
+    func testLikeCountIsNotReadAsAlbum() {
+        let json: [String: Any] = ["continuationContents": ["playlistPanelContinuation": ["contents": [
+            ["playlistPanelVideoRenderer": [
+                "videoId": "v",
+                "title": ["runs": [["text": "Song"]]],
+                "longBylineText": ["runs": [
+                    ["text": "Artist"], ["text": " • "], ["text": "1.2M views"], ["text": " • "], ["text": "35K likes"]
+                ]]
+            ]]
+        ]]]]
+        let track = SearchParser.parseRadioPage(from: json).tracks.first
+        XCTAssertEqual(track?.artist, "Artist")
+        XCTAssertNil(track?.album)
+    }
+
+    func testPlaylistContinuationIsFollowed() {
+        func row(_ id: String) -> [String: Any] {
+            ["musicResponsiveListItemRenderer": [
+                "playlistItemData": ["videoId": id],
+                "flexColumns": [["musicResponsiveListItemFlexColumnRenderer": ["text": ["runs": [["text": id]]]]]]
+            ]]
+        }
+        let more: [String: Any] = ["continuationItemRenderer": [
+            "continuationEndpoint": ["continuationCommand": ["token": "next"]]
+        ]]
+        let first: [String: Any] = ["contents": ["twoColumnBrowseResultsRenderer": ["secondaryContents": [
+            "sectionListRenderer": ["contents": [["musicPlaylistShelfRenderer": ["contents": [row("a"), more]]]]]
+        ]]]]
+        XCTAssertEqual(BrowseParser.trackListContinuation(from: first), "next")
+
+        let second: [String: Any] = ["onResponseReceivedActions": [
+            ["appendContinuationItemsAction": ["continuationItems": [row("b")]]]
+        ]]
+        let page = BrowseParser.parseTrackListContinuation(from: second)
+        XCTAssertEqual(page.tracks.map(\.id), ["b"])
+        XCTAssertNil(page.continuation)
+    }
+
     func testTurningShuffleOffKeepsRadioSongs() {
         var queue = QueueController()
         queue.setQueue([track("seed", "Seed", "A")], startingAt: "seed")

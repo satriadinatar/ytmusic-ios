@@ -61,6 +61,8 @@ final class DownloadManager {
 
                 var request = URLRequest(url: stream.primaryURL)
                 request.setValue(stream.userAgent, forHTTPHeaderField: "User-Agent")
+                // YouTube resets the connection for a media request without a range.
+                request.setValue("bytes=0-", forHTTPHeaderField: "Range")
                 request.timeoutInterval = 120
 
                 // Stream directly to disk so memory stays flat on iPhone XR / 15

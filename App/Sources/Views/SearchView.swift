@@ -71,6 +71,7 @@ struct SearchView: View {
             .searchable(
                 text: $searchQuery,
                 isPresented: $isSearchPresented,
+                placement: .navigationBarDrawer(displayMode: .always),
                 prompt: "Songs, artists, albums, playlists"
             )
             .onChange(of: searchQuery) { _, newValue in

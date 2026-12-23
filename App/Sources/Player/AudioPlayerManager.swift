@@ -266,7 +266,10 @@ final class AudioPlayerManager {
                 }
                 if !tracks.isEmpty {
                     self.cancelRadioExtension()
-                    self.queueController.replaceUpcoming(with: tracks, isRecommended: true)
+                    self.queueController.replaceUpcoming(
+                        with: self.queueController.freshFirst(tracks),
+                        isRecommended: true
+                    )
                     self.prefetchedForTrackId = nil
                 }
                 self.logQueue("chip \(chip.title) fetched=\(page.tracks.count) used=\(tracks.count)")

@@ -351,17 +351,24 @@ public enum SearchParser {
                 album = segText
             } else if idx == 0 {
                 // Uploads without a channel name lead with their view count instead.
-                let lower = segText.lowercased()
-                if !lower.hasSuffix(" views") && !lower.hasSuffix(" plays") {
+                if !isAudienceCount(segText) {
                     artists.append(segText)
                 }
-            } else if album == nil && !segText.lowercased().contains("play") && !segText.lowercased().contains("view") {
-                // Fallback: second non-play-count segment is typically the album
+            } else if album == nil && !isAudienceCount(segText) {
+                // Fallback: second non-count segment is typically the album
                 album = segText
             }
         }
 
         return (artists.joined(separator: ", "), album, duration)
+    }
+
+    /// "1.2M views", "35K likes" and the like, which sit in bylines next to real names.
+    private static func isAudienceCount(_ text: String) -> Bool {
+        text.range(
+            of: #"^[\d.,]+\s*[KMB]?\s+(views?|plays?|likes?)$"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
     }
 
     private static func joinText(_ runs: [[String: Any]]) -> String {
