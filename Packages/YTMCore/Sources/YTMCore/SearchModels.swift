@@ -180,6 +180,23 @@ public extension SearchLeadResult {
         return (leading + ranked(songs, words: words)).filter { seen.insert($0.id).inserted }
     }
 
+    /// Merges YouTube's featured and community playlists: titles matching more query words
+    /// come first, and equally good ones alternate between the two lists.
+    static func mergedPlaylists(_ featured: [SearchHit], _ community: [SearchHit], query: String) -> [SearchHit] {
+        let words = Self.words(in: query)
+        let entries = [featured, community].enumerated().flatMap { source, hits in
+            hits.enumerated().map { position, hit in
+                let title = Self.words(in: hit.title).joined(separator: " ")
+                return (score: words.filter { title.contains($0) }.count, position: position, source: source, hit: hit)
+            }
+        }
+        var seen = Set<String>()
+        return entries
+            .sorted { ($1.score, $0.position, $0.source) < ($0.score, $1.position, $1.source) }
+            .map(\.hit)
+            .filter { seen.insert($0.id).inserted }
+    }
+
     /// Songs matching more query words come first; ties keep YouTube's order.
     private static func ranked(_ songs: [Track], words: [String]) -> [Track] {
         let scored = songs.enumerated().map { index, song in

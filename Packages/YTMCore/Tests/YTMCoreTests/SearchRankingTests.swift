@@ -118,6 +118,18 @@ final class SearchRankingTests: XCTestCase {
         XCTAssertNil(page.continuation)
     }
 
+    func testPlaylistSearchPutsMatchingTitlesFirst() {
+        func playlist(_ id: String, _ title: String) -> SearchHit {
+            SearchHit(id: id, title: title, subtitle: "", kind: .playlist(browseId: id))
+        }
+        let merged = SearchLeadResult.mergedPlaylists(
+            [playlist("f1", "Beast Mode Phonk"), playlist("f2", "Santai Sore")],
+            [playlist("c1", "Lagu Santai 2026"), playlist("f2", "Santai Sore")],
+            query: "lagu santai"
+        )
+        XCTAssertEqual(merged.map(\.id), ["c1", "f2", "f1"])
+    }
+
     func testTurningShuffleOffKeepsRadioSongs() {
         var queue = QueueController()
         queue.setQueue([track("seed", "Seed", "A")], startingAt: "seed")

@@ -483,8 +483,24 @@ public actor InnerTubeClient {
             extraBody: extra,
             requiresAuth: false
         )
-        return SearchParser.parseSearchCardsPage(from: json)
+        let page = SearchParser.parseSearchCardsPage(from: json)
+        guard filter == .playlists, continuation == nil else { return page }
+
+        // The playlist filter only returns YouTube's featured lists, which often miss
+        // non-English queries, so add the community ones. Keep the featured page if that fails.
+        guard let other = try? await postWebRemix(
+            path: "search",
+            extraBody: ["query": trimmed, "params": Self.communityPlaylistParams],
+            requiresAuth: false
+        ) else { return page }
+        let community = SearchParser.parseSearchCardsPage(from: other)
+        return SearchCardsPage(
+            items: SearchLeadResult.mergedPlaylists(page.items, community.items, query: trimmed),
+            continuation: community.continuation ?? page.continuation
+        )
     }
+
+    private static let communityPlaylistParams = "EgeKAQQoAEABagwQDhAKEAMQBBAJEAU%3D"
 
     private func searchTrackFilter(query: String, params: String, continuation: String?) async throws -> SearchPage {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
