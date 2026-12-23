@@ -130,23 +130,56 @@ public actor InnerTubeClient {
     /// Fetches Home feed shelves (`FEmusic_home`). Personalized when signed in; public charts/mixes otherwise.
     /// When `forceRefresh` is true, bypasses HTTP caches and rotates shelf recommendations.
     public func fetchHomeFeed(forceRefresh: Bool = false) async throws -> [HomeShelf] {
-        if forceRefresh && authSession == nil {
-            visitorData = ""
-            lastBootstrapDate = nil
-        }
-        let json = try await postWebRemix(
-            path: "browse",
-            extraBody: ["browseId": "FEmusic_home"],
-            requiresAuth: false
-        )
-        var shelves = BrowseParser.parseHomeShelves(from: json)
+        var shelves = try await fetchHomePage(forceRefresh: forceRefresh).shelves
         if forceRefresh && shelves.count > 1 {
-            // Shuffle items within each shelf slightly and fetch fresh order so pull-to-refresh feels dynamic
             shelves = shelves.map { shelf in
                 HomeShelf(id: shelf.id, title: shelf.title, items: shelf.items.shuffled())
             }
         }
         return shelves
+    }
+
+    /// Fetches the initial Home feed page including mood/activity chips and continuation token.
+    public func fetchHomePage(params: String? = nil, forceRefresh: Bool = false) async throws -> HomePage {
+        if forceRefresh && authSession == nil {
+            visitorData = ""
+            lastBootstrapDate = nil
+        }
+        var extra: [String: Any] = ["browseId": "FEmusic_home"]
+        if let params, !params.isEmpty {
+            extra["params"] = params
+        }
+        let json = try await postWebRemix(
+            path: "browse",
+            extraBody: extra,
+            requiresAuth: false
+        )
+        return BrowseParser.parseHomePage(from: json)
+    }
+
+    /// Fetches the next page of Home shelves using a `continuation` token from `fetchHomePage`.
+    public func fetchHomeMore(continuation: String, pageIndex: Int = 1) async throws -> HomePage {
+        let json = try await postWebRemix(
+            path: "browse",
+            extraBody: ["continuation": continuation],
+            requiresAuth: false
+        )
+        return BrowseParser.parseHomeContinuation(from: json, pageIndex: pageIndex)
+    }
+
+    /// Fetches YouTube Music Charts (Top 100 songs + chart playlists) for `countryCode` (e.g. `"ID"`, `"ZZ"` for Global).
+    public func fetchCharts(countryCode: String? = nil) async throws -> ChartsResult {
+        let code = (countryCode ?? regionCode).uppercased()
+        let json = try await postWebRemix(
+            path: "browse",
+            extraBody: [
+                "browseId": "FEmusic_charts",
+                "params": "sgYPRkVtdXNpY19leHBsb3Jl",
+                "formData": ["selectedValues": [code]],
+            ],
+            requiresAuth: false
+        )
+        return BrowseParser.parseCharts(from: json)
     }
 
     /// Fetches YouTube Music's own Lyrics tab (`/next` -> `MPLYt_...` -> `/browse`) as a reliable fallback.

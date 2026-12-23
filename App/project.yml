@@ -22,8 +22,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: JstMusic
-        CFBundleShortVersionString: "0.3.4"
-        CFBundleVersion: "8"
+        CFBundleShortVersionString: "0.3.5"
+        CFBundleVersion: "9"
         UILaunchScreen:
           UIColorName: ""
           UIImageName: ""

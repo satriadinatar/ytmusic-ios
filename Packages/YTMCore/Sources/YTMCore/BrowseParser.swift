@@ -1,11 +1,12 @@
 import Foundation
 
-/// A home/browse card representing either a playable song, a playlist, or an album.
+/// A home/browse card representing a playable song, playlist, album, or artist.
 public struct BrowseCard: Identifiable, Hashable, Sendable {
     public enum Kind: Hashable, Sendable {
         case song(Track)
         case playlist(browseId: String)
         case album(browseId: String)
+        case artist(browseId: String)
     }
 
     public let id: String
@@ -20,6 +21,53 @@ public struct BrowseCard: Identifiable, Hashable, Sendable {
         self.subtitle = subtitle
         self.artworkURL = artworkURL
         self.kind = kind
+    }
+
+    public var isRoundArtwork: Bool {
+        if case .artist = kind { return true }
+        return false
+    }
+}
+
+/// A mood/activity filter chip shown at the top of Home (`chipCloudRenderer`).
+public struct BrowseChip: Identifiable, Hashable, Sendable {
+    public var id: String { "\(title):\(params ?? "default")" }
+    public let title: String
+    public let params: String?
+    public let isSelected: Bool
+
+    public init(title: String, params: String? = nil, isSelected: Bool = false) {
+        self.title = title
+        self.params = params
+        self.isSelected = isSelected
+    }
+}
+
+/// A page of the YouTube Music Home feed with mood chips, shelves, and continuation token.
+public struct HomePage: Equatable, Sendable {
+    public let chips: [BrowseChip]
+    public let shelves: [HomeShelf]
+    public let continuation: String?
+
+    public init(chips: [BrowseChip] = [], shelves: [HomeShelf] = [], continuation: String? = nil) {
+        self.chips = chips
+        self.shelves = shelves
+        self.continuation = continuation
+    }
+}
+
+/// Parsed YouTube Music Charts (`FEmusic_charts`) result for a country or global (`ZZ`).
+public struct ChartsResult: Equatable, Sendable {
+    public let topSongs: [Track]
+    public let playlists: [BrowseCard]
+
+    public init(topSongs: [Track] = [], playlists: [BrowseCard] = []) {
+        self.topSongs = topSongs
+        self.playlists = playlists
+    }
+
+    public var isEmpty: Bool {
+        topSongs.isEmpty && playlists.isEmpty
     }
 }
 
@@ -64,7 +112,86 @@ public enum BrowseParser {
     // MARK: - Home Feed (FEmusic_home)
 
     public static func parseHomeShelves(from json: [String: Any]) -> [HomeShelf] {
-        let sections = extractSections(from: json)
+        parseHomePage(from: json).shelves
+    }
+
+    /// Parses the initial `FEmusic_home` response into mood chips, shelves, and continuation token.
+    public static func parseHomePage(from json: [String: Any]) -> HomePage {
+        guard let sectionList = extractSectionList(from: json) else {
+            return HomePage()
+        }
+
+        let rawChips = ((sectionList["header"] as? [String: Any])?["chipCloudRenderer"] as? [String: Any])?["chips"] as? [[String: Any]] ?? []
+        let chips: [BrowseChip] = rawChips.compactMap { entry in
+            guard let chip = entry["chipCloudChipRenderer"] as? [String: Any] else { return nil }
+            let title = extractText(chip["text"])
+            guard !title.isEmpty else { return nil }
+            let isSelected = chip["isSelected"] as? Bool ?? false
+            // Match ytm-rs: tapping a selected chip uses `onDeselectedCommand` to return to default Home
+            let endpoint = (isSelected ? chip["onDeselectedCommand"] : chip["navigationEndpoint"]) as? [String: Any]
+            let params = (endpoint?["browseEndpoint"] as? [String: Any])?["params"] as? String
+            return BrowseChip(title: title, params: params, isSelected: isSelected)
+        }
+
+        let sections = sectionList["contents"] as? [[String: Any]] ?? []
+        let shelves = parseShelves(from: sections, idPrefix: "p0")
+        let token = extractContinuation(from: sectionList)
+        return HomePage(chips: chips, shelves: shelves, continuation: token)
+    }
+
+    /// Parses a `FEmusic_home` continuation response (`sectionListContinuation`).
+    public static func parseHomeContinuation(from json: [String: Any], pageIndex: Int = 1) -> HomePage {
+        guard let cont = json["continuationContents"] as? [String: Any],
+              let sectionList = cont["sectionListContinuation"] as? [String: Any]
+        else {
+            return HomePage()
+        }
+        let sections = sectionList["contents"] as? [[String: Any]] ?? []
+        let shelves = parseShelves(from: sections, idPrefix: "p\(pageIndex)")
+        let token = extractContinuation(from: sectionList)
+        return HomePage(chips: [], shelves: shelves, continuation: token)
+    }
+
+    /// Parses `FEmusic_charts` into top songs (up to 100) and chart playlists (Top 100, Trending).
+    public static func parseCharts(from json: [String: Any]) -> ChartsResult {
+        guard let sectionList = extractSectionList(from: json) else {
+            return ChartsResult()
+        }
+        let sections = sectionList["contents"] as? [[String: Any]] ?? []
+        var topSongs: [Track] = []
+        var playlists: [BrowseCard] = []
+        var seenSongs = Set<String>()
+        var seenPlaylists = Set<String>()
+
+        for section in sections {
+            let items: [[String: Any]]
+            if let carousel = section["musicCarouselShelfRenderer"] as? [String: Any] {
+                items = carousel["contents"] as? [[String: Any]] ?? []
+            } else if let shelf = section["musicShelfRenderer"] as? [String: Any] {
+                items = shelf["contents"] as? [[String: Any]] ?? []
+            } else {
+                continue
+            }
+
+            for item in items {
+                if let twoRow = item["musicTwoRowItemRenderer"] as? [String: Any],
+                   let card = parseTwoRowCard(twoRow),
+                   case .playlist = card.kind,
+                   seenPlaylists.insert(card.id).inserted {
+                    playlists.append(card)
+                } else if topSongs.count < 100,
+                          let row = item["musicResponsiveListItemRenderer"] as? [String: Any],
+                          let track = SearchParser.parseSongRow(row),
+                          seenSongs.insert(track.id).inserted {
+                    topSongs.append(track)
+                }
+            }
+        }
+
+        return ChartsResult(topSongs: topSongs, playlists: playlists)
+    }
+
+    private static func parseShelves(from sections: [[String: Any]], idPrefix: String) -> [HomeShelf] {
         var shelves: [HomeShelf] = []
 
         for (index, section) in sections.enumerated() {
@@ -75,7 +202,7 @@ public enum BrowseParser {
                 let cards = rawItems.compactMap(parseShelfItem)
                 if !cards.isEmpty {
                     let shelfTitle = title.isEmpty ? "Recommended" : title
-                    shelves.append(HomeShelf(id: "\(index)-\(shelfTitle)", title: shelfTitle, items: cards))
+                    shelves.append(HomeShelf(id: "\(idPrefix)-\(index)-\(shelfTitle)", title: shelfTitle, items: cards))
                 }
             } else if let shelf = section["musicShelfRenderer"] as? [String: Any] {
                 let title = extractText(shelf["title"])
@@ -83,7 +210,16 @@ public enum BrowseParser {
                 let cards = rawItems.compactMap(parseShelfItem)
                 if !cards.isEmpty {
                     let shelfTitle = title.isEmpty ? "Quick Picks" : title
-                    shelves.append(HomeShelf(id: "\(index)-\(shelfTitle)", title: shelfTitle, items: cards))
+                    shelves.append(HomeShelf(id: "\(idPrefix)-\(index)-\(shelfTitle)", title: shelfTitle, items: cards))
+                }
+            } else if let grid = section["gridRenderer"] as? [String: Any] {
+                let header = (grid["header"] as? [String: Any])?["gridHeaderRenderer"] as? [String: Any]
+                let title = extractText(header?["title"])
+                let rawItems = grid["items"] as? [[String: Any]] ?? []
+                let cards = rawItems.compactMap(parseShelfItem)
+                if !cards.isEmpty {
+                    let shelfTitle = title.isEmpty ? "Explore" : title
+                    shelves.append(HomeShelf(id: "\(idPrefix)-\(index)-\(shelfTitle)", title: shelfTitle, items: cards))
                 }
             }
         }
@@ -178,24 +314,42 @@ public enum BrowseParser {
         }
     }
 
-    private static func extractSections(from json: [String: Any]) -> [[String: Any]] {
+    private static func extractSectionList(from json: [String: Any]) -> [String: Any]? {
         guard let contents = json["contents"] as? [String: Any],
               let singleCol = contents["singleColumnBrowseResultsRenderer"] as? [String: Any],
               let tabs = singleCol["tabs"] as? [[String: Any]]
         else {
-            return []
+            return nil
         }
 
         let selectedTab = tabs.first { ($0["tabRenderer"] as? [String: Any])?["selected"] as? Bool == true }
             ?? tabs.first
         guard let tabRenderer = selectedTab?["tabRenderer"] as? [String: Any],
               let tabContent = tabRenderer["content"] as? [String: Any],
-              let sectionList = tabContent["sectionListRenderer"] as? [String: Any],
-              let sections = sectionList["contents"] as? [[String: Any]]
+              let sectionList = tabContent["sectionListRenderer"] as? [String: Any]
         else {
-            return []
+            return nil
         }
-        return sections
+        return sectionList
+    }
+
+    private static func extractSections(from json: [String: Any]) -> [[String: Any]] {
+        extractSectionList(from: json)?["contents"] as? [[String: Any]] ?? []
+    }
+
+    private static func extractContinuation(from sectionList: [String: Any]) -> String? {
+        guard let continuations = sectionList["continuations"] as? [[String: Any]],
+              let first = continuations.first
+        else { return nil }
+        if let next = first["nextContinuationData"] as? [String: Any],
+           let token = next["continuation"] as? String, !token.isEmpty {
+            return token
+        }
+        if let reload = first["reloadContinuationData"] as? [String: Any],
+           let token = reload["continuation"] as? String, !token.isEmpty {
+            return token
+        }
+        return nil
     }
 
     private static func parseShelfItem(_ item: [String: Any]) -> BrowseCard? {
@@ -254,6 +408,15 @@ public enum BrowseParser {
                         subtitle: subtitle,
                         artworkURL: artworkURL,
                         kind: .album(browseId: browseId)
+                    )
+                }
+                if pageType == "MUSIC_PAGE_TYPE_ARTIST" || browseId.hasPrefix("UC") {
+                    return BrowseCard(
+                        id: browseId,
+                        title: title,
+                        subtitle: cleanArtistSubtitle(subtitle).isEmpty ? "Artist" : cleanArtistSubtitle(subtitle),
+                        artworkURL: artworkURL,
+                        kind: .artist(browseId: browseId)
                     )
                 }
                 if pageType == "MUSIC_PAGE_TYPE_PLAYLIST" || browseId.hasPrefix("VL") || browseId.hasPrefix("RDCLAK") {
