@@ -135,6 +135,84 @@ public struct SearchLeadResult: Equatable, Sendable {
     }
 }
 
+public extension SearchLeadResult {
+    /// YouTube's "All" response ranks loosely: its Top Result card can be an unrelated
+    /// song or a random re-upload, and its song rows are often covers. This swaps in the
+    /// official songs (Songs filter) and replaces a weak Top Result with an official song
+    /// that contains every word of the query. With no such song, YouTube's card is kept
+    /// (a lyrics search matches no title).
+    func refined(query: String, officialSongs: [Track]) -> SearchLeadResult {
+        guard !officialSongs.isEmpty else { return self }
+        let words = Self.words(in: showingFor ?? query)
+
+        var top = topResult
+        if !Self.keeps(topResult, words: words, officialSongs: officialSongs),
+           let match = officialSongs.first(where: { Self.matchesAll(words, "\($0.title) \($0.artist)") }) {
+            top = SearchHit(
+                id: match.id,
+                title: match.title,
+                subtitle: match.artist,
+                artworkURL: match.artworkURL,
+                isExplicit: match.isExplicit,
+                kind: .song(match)
+            )
+        }
+
+        return SearchLeadResult(
+            topResult: top,
+            showingFor: showingFor,
+            didYouMean: didYouMean,
+            songs: Self.ranked(officialSongs.filter { $0.id != top?.id }, words: words),
+            artists: artists,
+            albums: albums,
+            playlists: playlists
+        )
+    }
+
+    /// Suggestion hits containing every query word, then the search songs ordered by how
+    /// many words they match. Duplicates are dropped.
+    static func ordered(_ songs: [Track], suggested: [Track], query: String) -> [Track] {
+        let words = Self.words(in: query)
+        let leading = suggested.filter {
+            $0.artist != "Unknown Artist" && matchesAll(words, "\($0.title) \($0.artist)")
+        }
+        var seen = Set<String>()
+        return (leading + ranked(songs, words: words)).filter { seen.insert($0.id).inserted }
+    }
+
+    /// Songs matching more query words come first; ties keep YouTube's order.
+    private static func ranked(_ songs: [Track], words: [String]) -> [Track] {
+        let scored = songs.enumerated().map { index, song in
+            let normalized = Self.words(in: "\(song.title) \(song.artist)").joined(separator: " ")
+            return (score: words.filter { normalized.contains($0) }.count, index: index, song: song)
+        }
+        return scored
+            .sorted { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }
+            .map(\.song)
+    }
+
+    private static func keeps(_ hit: SearchHit?, words: [String], officialSongs: [Track]) -> Bool {
+        guard let hit else { return false }
+        let text = "\(hit.title) \(hit.subtitle)"
+        if case .song = hit.kind {
+            return officialSongs.contains { $0.id == hit.id } && matchesAll(words, text)
+        }
+        let normalized = Self.words(in: text).joined(separator: " ")
+        return words.contains { normalized.contains($0) }
+    }
+
+    private static func matchesAll(_ words: [String], _ text: String) -> Bool {
+        let normalized = Self.words(in: text).joined(separator: " ")
+        return !words.isEmpty && words.allSatisfy { normalized.contains($0) }
+    }
+
+    private static func words(in text: String) -> [String] {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+    }
+}
+
 /// A single page of card-based search results (Artists, Albums, Playlists).
 public struct SearchCardsPage: Equatable, Sendable {
     public let items: [SearchHit]

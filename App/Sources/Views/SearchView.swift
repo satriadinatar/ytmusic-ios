@@ -13,7 +13,8 @@ struct SearchView: View {
     @State private var searchQuery = ""
     @State private var submittedQuery = ""
     @State private var selectedFilter: SearchFilter = .all
-    @State private var isSearchFieldFocused = false
+    /// Search mode is active. Setting this to false makes iOS erase the typed text.
+    @State private var isSearchPresented = false
 
     // Live autocomplete
     @State private var suggestions = SearchSuggestionsResult()
@@ -30,6 +31,7 @@ struct SearchView: View {
     @State private var isLoadingMore = false
     @State private var searchError: String? = nil
     @State private var hasSubmitted = false
+    @State private var searchGeneration = 0
 
     var body: some View {
         NavigationStack {
@@ -68,7 +70,7 @@ struct SearchView: View {
             .navigationTitle("Search")
             .searchable(
                 text: $searchQuery,
-                isPresented: $isSearchFieldFocused,
+                isPresented: $isSearchPresented,
                 prompt: "Songs, artists, albums, playlists"
             )
             .onChange(of: searchQuery) { _, newValue in
@@ -106,7 +108,7 @@ struct SearchView: View {
     private var shouldShowSuggestions: Bool {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        return !hasSubmitted || (isSearchFieldFocused && trimmed != submittedQuery)
+        return !hasSubmitted || (isSearchPresented && trimmed != submittedQuery)
     }
 
     private var isCurrentFilterEmpty: Bool {
@@ -631,34 +633,43 @@ struct SearchView: View {
         suggestionTask?.cancel()
         submittedQuery = trimmed
         hasSubmitted = true
-        isSearchFieldFocused = false
+        // Hide only the keyboard; search mode stays on so the query remains visible.
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         recordRecentSearch(trimmed)
         Task { await executeSearch(query: trimmed, filter: selectedFilter) }
     }
 
     private func executeSearch(query: String, filter: SearchFilter) async {
+        searchGeneration += 1
+        let generation = searchGeneration
+        clearResults()
         isSearching = true
-        searchError = nil
-        continuationToken = nil
 
+        // A slower, older request must not overwrite the results of a newer one.
         do {
             switch filter {
             case .all:
-                leadResult = try await player.api.searchLead(query: query)
+                let lead = try await player.api.searchLead(query: query)
+                guard generation == searchGeneration else { return }
+                leadResult = lead
             case .songs:
                 let page = try await player.api.searchSongs(query: query)
+                guard generation == searchGeneration else { return }
                 trackResults = page.tracks
                 continuationToken = page.continuation
             case .videos:
                 let page = try await player.api.searchVideos(query: query)
+                guard generation == searchGeneration else { return }
                 trackResults = page.tracks
                 continuationToken = page.continuation
             case .artists, .albums, .playlists:
                 let page = try await player.api.searchCards(query: query, filter: filter)
+                guard generation == searchGeneration else { return }
                 cardResults = page.items
                 continuationToken = page.continuation
             }
         } catch {
+            guard generation == searchGeneration else { return }
             searchError = error.localizedDescription
         }
         isSearching = false

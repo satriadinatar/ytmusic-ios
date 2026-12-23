@@ -1,0 +1,71 @@
+import XCTest
+@testable import YTMCore
+
+final class SearchRankingTests: XCTestCase {
+    private func track(_ id: String, _ title: String, _ artist: String) -> Track {
+        Track(id: id, title: title, artist: artist)
+    }
+
+    private func songHit(_ t: Track) -> SearchHit {
+        SearchHit(id: t.id, title: t.title, subtitle: t.artist, kind: .song(t))
+    }
+
+    private var official: [Track] {
+        [track("o1", "Pelangi (Live)", "Hivi!"), track("o2", "Teh Hijau", "Tulus")]
+    }
+
+    func testUnrelatedTopResultIsReplacedByMatchingOfficialSong() {
+        let lead = SearchLeadResult(topResult: songHit(official[1]))
+        let result = lead.refined(query: "pelangi hivi", officialSongs: official)
+        XCTAssertEqual(result.topResult?.id, "o1")
+        XCTAssertEqual(result.songs.map(\.id), ["o2"])
+    }
+
+    func testReuploadTopResultIsReplacedByOfficialSong() {
+        let reupload = track("v1", "Pelangi - Hivi! (slowed+reverb)", "boo")
+        let lead = SearchLeadResult(topResult: songHit(reupload), songs: [reupload])
+        let result = lead.refined(query: "pelangi hivi", officialSongs: official)
+        XCTAssertEqual(result.topResult?.id, "o1")
+        XCTAssertFalse(result.songs.contains { $0.id == "v1" })
+    }
+
+    func testMatchingArtistCardIsKept() {
+        let artist = SearchHit(id: "UC1", title: "HIVI!", subtitle: "Artist", kind: .artist(browseId: "UC1"))
+        let result = SearchLeadResult(topResult: artist).refined(query: "hivi", officialSongs: official)
+        XCTAssertEqual(result.topResult?.id, "UC1")
+    }
+
+    func testTopResultIsKeptWhenNoOfficialSongMatches() {
+        let lead = SearchLeadResult(topResult: songHit(official[1]))
+        let result = lead.refined(query: "some lyric line", officialSongs: official)
+        XCTAssertEqual(result.topResult?.id, "o2")
+    }
+
+    func testSongsMatchingMoreWordsComeFirst() {
+        let songs = [
+            track("a", "Jatuh Suka", "Tulus"),
+            track("b", "Main", "HIVI!"),
+            track("c", "Pelangi (Live)", "Hivi!"),
+            track("d", "Pelangi", "Khareez")
+        ]
+        let result = SearchLeadResult().refined(query: "pelangi hivi", officialSongs: songs)
+        XCTAssertEqual(result.topResult?.id, "c")
+        XCTAssertEqual(result.songs.map(\.id), ["b", "d", "a"])
+    }
+
+    func testMatchingSuggestionHitsLeadTheSongList() {
+        let search = [track("a", "Jatuh Suka", "Tulus"), track("s1", "Pelangi (Live)", "Hivi!")]
+        let suggested = [
+            track("s1", "Pelangi (Live)", "Hivi!"),
+            track("s2", "Pelangi", "Hivi!"),
+            track("s3", "Mata Ke Hati", "Hivi!")
+        ]
+        let result = SearchLeadResult.ordered(search, suggested: suggested, query: "pelangi hivi")
+        XCTAssertEqual(result.map(\.id), ["s1", "s2", "a"])
+    }
+
+    func testResultIsUnchangedWithoutOfficialSongs() {
+        let lead = SearchLeadResult(topResult: songHit(official[1]))
+        XCTAssertEqual(lead.refined(query: "pelangi", officialSongs: []), lead)
+    }
+}

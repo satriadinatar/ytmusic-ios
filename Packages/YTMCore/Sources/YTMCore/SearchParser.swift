@@ -335,7 +335,11 @@ public enum SearchParser {
             if isAlbum {
                 album = segText
             } else if idx == 0 {
-                artists.append(segText)
+                // Uploads without a channel name lead with their view count instead.
+                let lower = segText.lowercased()
+                if !lower.hasSuffix(" views") && !lower.hasSuffix(" plays") {
+                    artists.append(segText)
+                }
             } else if album == nil && !segText.lowercased().contains("play") && !segText.lowercased().contains("view") {
                 // Fallback: second non-play-count segment is typically the album
                 album = segText

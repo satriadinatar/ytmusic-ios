@@ -390,17 +390,35 @@ public actor InnerTubeClient {
     public func searchLead(query: String) async throws -> SearchLeadResult {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return SearchLeadResult() }
+        async let officialPage = searchSongs(query: trimmed)
         let json = try await postWebRemix(
             path: "search",
             extraBody: ["query": trimmed],
             requiresAuth: false
         )
-        return SearchParser.parseSearchLead(from: json)
+        // If the Songs request fails, the unrefined overview is still usable.
+        let officialSongs = (try? await officialPage)?.tracks ?? []
+        return SearchParser.parseSearchLead(from: json).refined(query: trimmed, officialSongs: officialSongs)
     }
 
     /// Searches YouTube Music songs using the `WEB_REMIX` client (authenticated when signed in).
     public func searchSongs(query: String, continuation: String? = nil) async throws -> SearchPage {
-        try await searchTrackFilter(query: query, params: SearchFilter.songs.innerTubeParams ?? Self.songsSearchParams, continuation: continuation)
+        let params = SearchFilter.songs.innerTubeParams ?? Self.songsSearchParams
+        guard continuation == nil else {
+            return try await searchTrackFilter(query: query, params: params, continuation: continuation)
+        }
+        // The first page of the Songs search often lacks the obvious song that the
+        // suggestion endpoint returns for the same words, so lead with those hits.
+        async let suggestions = fetchSearchSuggestions(input: query)
+        let page = try await searchTrackFilter(query: query, params: params, continuation: nil)
+        let suggested = (try? await suggestions)?.hits.compactMap { hit -> Track? in
+            if case .song(let track) = hit.kind { return track }
+            return nil
+        } ?? []
+        return SearchPage(
+            tracks: SearchLeadResult.ordered(page.tracks, suggested: suggested, query: query),
+            continuation: page.continuation
+        )
     }
 
     /// Searches YouTube Music videos using the `WEB_REMIX` client.
