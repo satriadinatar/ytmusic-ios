@@ -59,6 +59,11 @@ final class AudioPlayerManager {
     private(set) var duration: Double = 0
     private(set) var errorMessage: String? = nil
 
+    // Radio tuner chips (from YouTube Music /next `subHeaderChipCloud`) & active station label
+    private(set) var radioChips: [RadioChip] = []
+    private(set) var activeRadioChipTitle: String? = nil
+    private(set) var activeStationName: String? = nil
+
     // Lyrics state (loaded lazily when LyricsView is opened)
     private(set) var currentLyrics: LyricsDocument? = nil
     private(set) var currentLyricsTrackId: String? = nil
@@ -106,6 +111,7 @@ final class AudioPlayerManager {
     var queue: [Track] { queueController.tracks }
     var currentIndex: Int? { queueController.currentIndex }
     var currentTrack: Track? { queueController.currentTrack }
+    var shuffleMode: ShuffleMode { queueController.shuffleMode }
     var isShuffled: Bool { queueController.isShuffled }
     var isSmartShuffle: Bool { queueController.isSmartShuffle }
     var repeatMode: RepeatMode { queueController.repeatMode }
@@ -168,6 +174,8 @@ final class AudioPlayerManager {
 
     func play(track: Track, in tracks: [Track]) {
         radioSeedTask?.cancel()
+        activeRadioChipTitle = nil
+        activeStationName = nil
         var list = tracks
         if !list.contains(where: { $0.id == track.id }) {
             list.insert(track, at: 0)
@@ -177,9 +185,11 @@ final class AudioPlayerManager {
     }
 
     /// Plays `track` immediately (zero-wait) and populates the queue with matching YouTube Music
-    /// Radio tracks in the background — ideal when starting playback from Search.
+    /// Radio tracks + tuner chips (*All*, *Familiar*, *Popular*, *Discover*, etc.) in the background.
     func playSongAndStartRadio(_ track: Track) {
         radioSeedTask?.cancel()
+        activeRadioChipTitle = nil
+        activeStationName = "Radio"
         queueController.setQueue([track], startingAt: track.id)
         loadAndPlay(track: track)
 
@@ -187,19 +197,141 @@ final class AudioPlayerManager {
         radioSeedTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let radio = try await self.api.fetchRadioTracks(videoId: seedId, limit: 25)
+                let page = try await self.api.fetchRadioPage(videoId: seedId, limit: 25)
                 guard !Task.isCancelled,
                       self.queueController.tracks.first?.id == seedId
                 else { return }
 
+                self.radioChips = page.chips
                 let existingIds = Set(self.queueController.tracks.map(\.id))
-                for candidate in radio where !existingIds.contains(candidate.id) {
+                for candidate in page.tracks where !existingIds.contains(candidate.id) {
                     self.queueController.append(candidate, isRecommended: true)
                 }
                 self.prefetchedForTrackId = nil
                 self.updateNowPlayingInfo()
             } catch {
                 // Non-fatal: the selected song continues playing normally
+            }
+        }
+    }
+
+    /// Retunes the current radio queue using a YouTube Music `RadioChip`
+    /// (*All*, *Familiar*, *Popular*, *Discover*, *Deep cuts*, etc.).
+    func applyRadioChip(_ chip: RadioChip) {
+        guard let seed = currentTrack else { return }
+        isLoadingSmartShuffle = true
+        activeRadioChipTitle = chip.title
+        activeStationName = chip.title
+        errorMessage = nil
+
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isLoadingSmartShuffle = false }
+            do {
+                let page = try await self.api.fetchRadioPage(
+                    videoId: seed.id,
+                    playlistId: chip.playlistId,
+                    params: chip.params,
+                    limit: 30
+                )
+                if !page.chips.isEmpty {
+                    self.radioChips = page.chips
+                }
+                if !page.tracks.isEmpty {
+                    self.queueController.replaceUpcoming(with: page.tracks, isRecommended: true)
+                    self.prefetchedForTrackId = nil
+                }
+            } catch {
+                self.errorMessage = "Radio filter failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Loads YouTube Music Charts (Top 100 Indonesia `"ID"` or Global `"ZZ"`) as a playable radio station.
+    func startChartsRadio(countryCode: String, label: String, shuffle: Bool = true) {
+        isLoadingSmartShuffle = true
+        activeRadioChipTitle = nil
+        activeStationName = label
+        errorMessage = nil
+
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isLoadingSmartShuffle = false }
+            do {
+                let charts = try await self.api.fetchCharts(countryCode: countryCode)
+                var pool = charts.topSongs
+                if pool.isEmpty, let firstPlaylist = charts.playlists.first, case .playlist(let id) = firstPlaylist.kind {
+                    pool = try await self.api.fetchPlaylistTracks(browseId: id)
+                }
+                guard !pool.isEmpty else {
+                    self.errorMessage = "No chart songs available right now."
+                    return
+                }
+                if shuffle {
+                    pool = DitheredShuffle.shuffle(pool)
+                }
+                self.queueController.setQueue(pool, startingAt: pool.first?.id)
+                self.queueController.setShuffleMode(.roulette)
+                self.prefetchedForTrackId = nil
+                if let first = self.queueController.currentTrack {
+                    self.loadAndPlay(track: first)
+                }
+            } catch {
+                self.errorMessage = "Charts failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Finds the user's personalized *My Supermix* (or first Mix playlist) on Home and launches it.
+    func startSupermixRadio() {
+        isLoadingSmartShuffle = true
+        activeRadioChipTitle = nil
+        activeStationName = "Supermix"
+        errorMessage = nil
+
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isLoadingSmartShuffle = false }
+            do {
+                let home = try await self.api.fetchHomePage()
+                let allCards = home.shelves.flatMap(\.items)
+                let mixCard = allCards.first { card in
+                    guard case .playlist = card.kind else { return false }
+                    return card.title.localizedCaseInsensitiveContains("supermix")
+                } ?? allCards.first { card in
+                    guard case .playlist = card.kind else { return false }
+                    return card.title.localizedCaseInsensitiveContains("mix")
+                }
+
+                guard let mixCard, case .playlist(let browseId) = mixCard.kind else {
+                    // Fallback to Indonesia Top 100 when signed out / no Supermix found
+                    self.startChartsRadio(countryCode: "ID", label: "Top 100 ID", shuffle: true)
+                    return
+                }
+
+                var tracks = try await self.api.fetchPlaylistTracks(browseId: browseId)
+                if tracks.isEmpty {
+                    let page = try await self.api.fetchRadioPage(
+                        videoId: self.currentTrack?.id ?? "",
+                        playlistId: browseId.hasPrefix("VL") ? String(browseId.dropFirst(2)) : browseId,
+                        limit: 30
+                    )
+                    tracks = page.tracks
+                    if !page.chips.isEmpty { self.radioChips = page.chips }
+                }
+                guard !tracks.isEmpty else {
+                    self.errorMessage = "Could not load Mix tracks."
+                    return
+                }
+                let shuffled = DitheredShuffle.shuffle(tracks)
+                self.activeStationName = mixCard.title
+                self.queueController.setQueue(shuffled, startingAt: shuffled.first?.id)
+                self.prefetchedForTrackId = nil
+                if let first = self.queueController.currentTrack {
+                    self.loadAndPlay(track: first)
+                }
+            } catch {
+                self.errorMessage = "Supermix failed: \(error.localizedDescription)"
             }
         }
     }
@@ -249,9 +381,24 @@ final class AudioPlayerManager {
     }
 
     func playNext(manual: Bool = true) {
+        if queueController.shuffleMode == .roulette, queueController.items.count > 1 {
+            if manual || repeatMode != .one {
+                rollRandomTrack()
+                return
+            }
+        }
         guard let nextIdx = queueController.nextIndex(manual: manual),
               let track = queueController.select(index: nextIdx)
         else { return }
+        loadAndPlay(track: track)
+    }
+
+    /// Jumps immediately to a random unplayed track in the queue (used by Roulette mode & Dice button).
+    func rollRandomTrack() {
+        guard let nextIdx = queueController.pickRandomNextIndex(),
+              let track = queueController.select(index: nextIdx)
+        else { return }
+        prefetchedForTrackId = nil
         loadAndPlay(track: track)
     }
 
@@ -274,9 +421,20 @@ final class AudioPlayerManager {
         prefetchedForTrackId = nil
     }
 
+    func cycleShuffleMode() {
+        queueController.cycleShuffleMode()
+        prefetchedForTrackId = nil
+    }
+
+    func setShuffleMode(_ mode: ShuffleMode) {
+        queueController.setShuffleMode(mode)
+        prefetchedForTrackId = nil
+    }
+
     func enableSmartShuffle() {
         if queueController.isSmartShuffle {
             queueController.removeSmartShuffleTracks()
+            activeRadioChipTitle = nil
             prefetchedForTrackId = nil
             return
         }
@@ -286,11 +444,15 @@ final class AudioPlayerManager {
             guard let self else { return }
             defer { self.isLoadingSmartShuffle = false }
             do {
-                let radio = try await self.api.fetchRadioTracks(videoId: seed.id, limit: 25)
-                if !self.queueController.isShuffled {
-                    self.queueController.toggleShuffle()
+                let page = try await self.api.fetchRadioPage(videoId: seed.id, limit: 25)
+                if !page.chips.isEmpty {
+                    self.radioChips = page.chips
                 }
-                self.queueController.applySmartShuffle(recommendations: radio, interval: 3)
+                if !self.queueController.isShuffled {
+                    self.queueController.setShuffleMode(.smartSpread)
+                }
+                self.queueController.applySmartShuffle(recommendations: page.tracks, interval: 3)
+                self.activeStationName = "Smart Mix"
                 self.prefetchedForTrackId = nil
             } catch {
                 self.errorMessage = "Smart Shuffle failed: \(error.localizedDescription)"

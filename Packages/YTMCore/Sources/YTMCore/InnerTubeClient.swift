@@ -470,11 +470,25 @@ public actor InnerTubeClient {
     /// Fetches recommended radio tracks for `videoId` using YouTube Music's `RDAMVM` automix,
     /// following `nextRadioContinuationData` tokens until `limit` official songs are gathered.
     public func fetchRadioTracks(videoId: String, limit: Int = 25) async throws -> [Track] {
+        try await fetchRadioPage(videoId: videoId, limit: limit).tracks
+    }
+
+    /// Fetches a full radio page including YouTube Music's `subHeaderChipCloud` tuner chips
+    /// (*All*, *Familiar*, *Popular*, *Discover*, *Deep cuts*, etc.) and continuation tracks.
+    public func fetchRadioPage(
+        videoId: String,
+        playlistId: String? = nil,
+        params: String? = nil,
+        limit: Int = 25
+    ) async throws -> RadioPage {
+        let targetPlaylist = (playlistId?.isEmpty == false ? playlistId! : "RDAMVM\(videoId)")
+        let targetParams = (params?.isEmpty == false ? params! : "wAEB8gECeAE%3D")
+
         let firstJSON = try await postWebRemix(
             path: "next",
             extraBody: [
-                "playlistId": "RDAMVM\(videoId)",
-                "params": "wAEB8gECeAE%3D",
+                "playlistId": targetPlaylist,
+                "params": targetParams,
                 "enablePersistentPlaylistPanel": true,
                 "isAudioOnly": true,
                 "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
@@ -482,6 +496,7 @@ public actor InnerTubeClient {
             requiresAuth: false
         )
         var page = SearchParser.parseRadioPage(from: firstJSON)
+        let chips = page.chips
         var collected: [Track] = []
         var seen = Set<String>([videoId])
 
@@ -509,7 +524,11 @@ public actor InnerTubeClient {
             appendFresh(page.tracks)
         }
 
-        return Array(collected.prefix(limit))
+        return RadioPage(
+            tracks: Array(collected.prefix(limit)),
+            continuation: page.continuation,
+            chips: chips
+        )
     }
 
     // MARK: - Audio Stream Resolution (visionOS + iOS Producer fallback)

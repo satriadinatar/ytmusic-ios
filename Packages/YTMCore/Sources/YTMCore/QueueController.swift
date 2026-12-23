@@ -31,15 +31,47 @@ public struct QueueItem: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Playback shuffle modes.
+/// - `off`: Original queue order.
+/// - `smartSpread`: Spotify-style dithered shuffle spreading artists evenly across the queue.
+/// - `roulette`: Picks a random unplayed track on *every* Next press or track end.
+public enum ShuffleMode: String, Codable, CaseIterable, Sendable {
+    case off
+    case smartSpread
+    case roulette
+
+    public var next: ShuffleMode {
+        switch self {
+        case .off: return .smartSpread
+        case .smartSpread: return .roulette
+        case .roulette: return .off
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .off: return "Off"
+        case .smartSpread: return "Smart Spread"
+        case .roulette: return "Roulette (Random Every Next)"
+        }
+    }
+}
+
 /// Pure-Swift queue manager supporting unique row IDs, unshuffle restoration, play-next,
-/// append, multi-row reorder/delete, repeat modes, and Smart Shuffle radio interleaving.
+/// append, multi-row reorder/delete, repeat modes, Smart Spread shuffle, Roulette shuffle,
+/// and Smart Shuffle radio interleaving.
 public struct QueueController: Equatable, Sendable {
     public private(set) var items: [QueueItem] = []
     public private(set) var originalItems: [QueueItem] = []
     public private(set) var currentIndex: Int? = nil
-    public private(set) var isShuffled: Bool = false
+    public private(set) var shuffleMode: ShuffleMode = .off
     public private(set) var isSmartShuffle: Bool = false
     public private(set) var repeatMode: RepeatMode = .off
+    private var recentRouletteItemIDs: [UUID] = []
+
+    public var isShuffled: Bool {
+        shuffleMode != .off
+    }
 
     public init() {}
 
@@ -66,8 +98,9 @@ public struct QueueController: Equatable, Sendable {
     public mutating func setQueue(_ newTracks: [Track], startingAt trackId: String? = nil) {
         let newItems = newTracks.map { QueueItem(track: $0) }
         originalItems = newItems
-        isShuffled = false
+        shuffleMode = .off
         isSmartShuffle = false
+        recentRouletteItemIDs = []
         items = newItems
 
         if let targetId = trackId, let idx = items.firstIndex(where: { $0.track.id == targetId }) {
@@ -75,11 +108,17 @@ public struct QueueController: Equatable, Sendable {
         } else {
             currentIndex = items.isEmpty ? nil : 0
         }
+        if let activeId = currentItem?.id {
+            recentRouletteItemIDs = [activeId]
+        }
     }
 
     public mutating func select(index: Int) -> Track? {
         guard items.indices.contains(index) else { return nil }
         currentIndex = index
+        if let id = currentItem?.id {
+            recordRouletteVisit(id)
+        }
         return items[index].track
     }
 
@@ -184,21 +223,36 @@ public struct QueueController: Equatable, Sendable {
         }
     }
 
-    public mutating func toggleShuffle() {
-        var rng = SystemRandomNumberGenerator()
-        toggleShuffle(using: &rng)
+    /// Replaces all upcoming tracks (after the currently playing item) with a new radio batch.
+    public mutating func replaceUpcoming(with newTracks: [Track], isRecommended: Bool = true) {
+        let activeItem = currentItem
+        let activeVideoId = activeItem?.track.id
+        let fresh = newTracks.filter { $0.id != activeVideoId }
+            .map { QueueItem(track: $0, isRecommended: isRecommended) }
+
+        if let activeItem {
+            items = [activeItem] + fresh
+            currentIndex = 0
+        } else {
+            items = fresh
+            currentIndex = items.isEmpty ? nil : 0
+        }
+        recentRouletteItemIDs = currentItem.map { [$0.id] } ?? []
+        isSmartShuffle = isRecommended
     }
 
-    public mutating func toggleShuffle<R: RandomNumberGenerator>(using rng: inout R) {
-        guard items.count > 1 else {
-            isShuffled.toggle()
-            return
-        }
+    public mutating func setShuffleMode(_ mode: ShuffleMode) {
+        var rng = SystemRandomNumberGenerator()
+        setShuffleMode(mode, using: &rng)
+    }
 
+    public mutating func setShuffleMode<R: RandomNumberGenerator>(_ mode: ShuffleMode, using rng: inout R) {
+        guard mode != shuffleMode else { return }
         let activeItem = currentItem
-        if isShuffled {
-            // Restore original non-recommended order while keeping the active item selected
-            isShuffled = false
+
+        switch mode {
+        case .off:
+            shuffleMode = .off
             isSmartShuffle = false
             var restored = originalItems
             if let activeItem, !restored.contains(where: { $0.id == activeItem.id }) {
@@ -208,8 +262,11 @@ public struct QueueController: Equatable, Sendable {
             if let activeItem {
                 currentIndex = items.firstIndex(where: { $0.id == activeItem.id }) ?? (items.isEmpty ? nil : 0)
             }
-        } else {
-            isShuffled = true
+            recentRouletteItemIDs = currentItem.map { [$0.id] } ?? []
+
+        case .smartSpread:
+            shuffleMode = .smartSpread
+            guard items.count > 1 else { return }
             let pool = items.filter { $0.id != activeItem?.id }
             let shuffledPool = Self.shuffleItems(pool, previousArtist: activeItem?.track.artist, using: &rng)
             if let activeItem {
@@ -219,6 +276,61 @@ public struct QueueController: Equatable, Sendable {
                 items = shuffledPool
                 currentIndex = items.isEmpty ? nil : 0
             }
+
+        case .roulette:
+            shuffleMode = .roulette
+            recentRouletteItemIDs = activeItem.map { [$0.id] } ?? []
+        }
+    }
+
+    public mutating func cycleShuffleMode() {
+        setShuffleMode(shuffleMode.next)
+    }
+
+    public mutating func toggleShuffle() {
+        var rng = SystemRandomNumberGenerator()
+        toggleShuffle(using: &rng)
+    }
+
+    public mutating func toggleShuffle<R: RandomNumberGenerator>(using rng: inout R) {
+        if shuffleMode == .off {
+            setShuffleMode(.smartSpread, using: &rng)
+        } else {
+            setShuffleMode(.off, using: &rng)
+        }
+    }
+
+    /// Picks a random unplayed queue index (resetting the visited window once all items are played).
+    public mutating func pickRandomNextIndex() -> Int? {
+        var rng = SystemRandomNumberGenerator()
+        return pickRandomNextIndex(using: &rng)
+    }
+
+    public mutating func pickRandomNextIndex<R: RandomNumberGenerator>(using rng: inout R) -> Int? {
+        guard !items.isEmpty else { return nil }
+        guard items.count > 1 else { return 0 }
+
+        let activeId = currentItem?.id
+        let visited = Set(recentRouletteItemIDs)
+        var candidates = items.indices.filter { !visited.contains(items[$0].id) && items[$0].id != activeId }
+
+        if candidates.isEmpty {
+            // Reset visited window after a full pass so songs can play again in fresh random order
+            recentRouletteItemIDs = activeId.map { [$0] } ?? []
+            candidates = items.indices.filter { items[$0].id != activeId }
+        }
+
+        guard let chosen = candidates.randomElement(using: &rng) else { return nil }
+        recordRouletteVisit(items[chosen].id)
+        return chosen
+    }
+
+    private mutating func recordRouletteVisit(_ id: UUID) {
+        recentRouletteItemIDs.removeAll { $0 == id }
+        recentRouletteItemIDs.append(id)
+        let cap = max(items.count, 1)
+        if recentRouletteItemIDs.count > cap {
+            recentRouletteItemIDs.removeFirst(recentRouletteItemIDs.count - cap)
         }
     }
 
@@ -279,6 +391,9 @@ public struct QueueController: Equatable, Sendable {
         guard let idx = currentIndex, !items.isEmpty else { return nil }
         if !manual && repeatMode == .one {
             return idx
+        }
+        if shuffleMode == .roulette && items.count > 1 {
+            return (idx + 1) % items.count
         }
         if idx + 1 < items.count {
             return idx + 1

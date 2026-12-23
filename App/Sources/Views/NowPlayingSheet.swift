@@ -10,6 +10,7 @@ struct NowPlayingSheet: View {
     @State private var isScrubbing = false
     @State private var scrubTime: Double = 0
     @State private var showQueue = false
+    @State private var showRadioTuner = false
     @State private var showLyrics: Bool
 
     init(initialShowLyrics: Bool = false) {
@@ -135,12 +136,14 @@ struct NowPlayingSheet: View {
                         // Transport controls
                         HStack(spacing: 30) {
                             Button {
-                                player.toggleShuffle()
+                                player.cycleShuffleMode()
                             } label: {
-                                Image(systemName: "shuffle")
+                                Image(systemName: shuffleIcon)
                                     .font(.body.weight(.semibold))
-                                    .foregroundStyle(player.isShuffled ? Color.blue : Color.white.opacity(0.7))
+                                    .foregroundStyle(shuffleTint)
                             }
+                            .sensoryFeedback(.impact(weight: .light), trigger: player.shuffleMode)
+                            .accessibilityLabel("Shuffle mode: \(player.shuffleMode.displayName)")
 
                             Button {
                                 player.playPrevious()
@@ -216,7 +219,7 @@ struct NowPlayingSheet: View {
                             .buttonStyle(.plain)
 
                             Button {
-                                player.enableSmartShuffle()
+                                showRadioTuner = true
                             } label: {
                                 Group {
                                     if player.isLoadingSmartShuffle {
@@ -224,14 +227,20 @@ struct NowPlayingSheet: View {
                                             .tint(.white)
                                             .controlSize(.small)
                                     } else {
-                                        Label("Smart", systemImage: "sparkles")
-                                            .font(.caption.weight(.semibold))
+                                        Label(
+                                            player.activeRadioChipTitle ?? (player.isSmartShuffle ? "Smart" : "Radio"),
+                                            systemImage: "sparkles"
+                                        )
+                                        .font(.caption.weight(.semibold))
+                                        .lineLimit(1)
                                     }
                                 }
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
                                 .background(
-                                    player.isSmartShuffle ? Color.blue.opacity(0.85) : Color.white.opacity(0.12),
+                                    (player.isSmartShuffle || player.activeRadioChipTitle != nil)
+                                        ? Color.blue.opacity(0.85)
+                                        : Color.white.opacity(0.12),
                                     in: Capsule()
                                 )
                                 .foregroundStyle(.white)
@@ -324,6 +333,25 @@ struct NowPlayingSheet: View {
                     showQueue = false
                 })
             }
+            .sheet(isPresented: $showRadioTuner) {
+                RadioTunerSheet()
+                    .presentationDetents([.medium, .large])
+            }
+        }
+    }
+
+    private var shuffleIcon: String {
+        switch player.shuffleMode {
+        case .off, .smartSpread: return "shuffle"
+        case .roulette: return "dice.fill"
+        }
+    }
+
+    private var shuffleTint: Color {
+        switch player.shuffleMode {
+        case .off: return Color.white.opacity(0.7)
+        case .smartSpread: return Color.blue
+        case .roulette: return Color.orange
         }
     }
 
@@ -470,7 +498,18 @@ private struct UpNextQueueSheet: View {
                     .fontWeight(editMode.isEditing ? .semibold : .regular)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Close") { dismiss() }
+                    HStack(spacing: 12) {
+                        if items.count > 1 {
+                            Button {
+                                player.rollRandomTrack()
+                            } label: {
+                                Image(systemName: "dice.fill")
+                                    .foregroundStyle(.orange)
+                            }
+                            .accessibilityLabel("Jump to random song")
+                        }
+                        Button("Close") { dismiss() }
+                    }
                 }
             }
         }
@@ -479,5 +518,143 @@ private struct UpNextQueueSheet: View {
     private func formatDuration(_ seconds: Double) -> String {
         let total = Int(seconds)
         return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+/// Interactive Radio Tuner & Shuffle Mode sheet exposing YouTube Music's `subHeaderChipCloud`
+/// modes (*All*, *Familiar*, *Popular*, *Discover*, *Deep cuts*, etc.), quick stations
+/// (*Top 100 Indonesia*, *Top 100 Global*, *My Supermix*), and *Roulette (Random Every Next)*.
+private struct RadioTunerSheet: View {
+    @Environment(AudioPlayerManager.self) private var player
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Shuffle Mode") {
+                    ForEach(ShuffleMode.allCases, id: \.self) { mode in
+                        Button {
+                            player.setShuffleMode(mode)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: icon(for: mode))
+                                    .foregroundStyle(color(for: mode))
+                                    .frame(width: 24)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(mode.displayName)
+                                        .foregroundStyle(.primary)
+                                    Text(description(for: mode))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if player.shuffleMode == mode {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(.blue)
+                                        .fontWeight(.semibold)
+                                }
+                            }
+                        }
+                    }
+
+                    if player.queue.count > 1 {
+                        Button {
+                            player.rollRandomTrack()
+                            dismiss()
+                        } label: {
+                            Label("Roll Surprise Track Now", systemImage: "dice.fill")
+                                .foregroundStyle(.orange)
+                                .fontWeight(.semibold)
+                        }
+                    }
+                }
+
+                if !player.radioChips.isEmpty {
+                    Section("Tune Current Radio") {
+                        ForEach(player.radioChips) { chip in
+                            Button {
+                                player.applyRadioChip(chip)
+                                dismiss()
+                            } label: {
+                                HStack {
+                                    Text(chip.title)
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    if player.activeRadioChipTitle == chip.title || (player.activeRadioChipTitle == nil && chip.isSelected) {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(.blue)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("Stations & Discovery") {
+                    Button {
+                        player.enableSmartShuffle()
+                        dismiss()
+                    } label: {
+                        Label(
+                            player.isSmartShuffle ? "Turn Off Smart Interleave" : "Smart Interleave (Mix Recommendations)",
+                            systemImage: "sparkles"
+                        )
+                        .foregroundStyle(player.isSmartShuffle ? .red : .blue)
+                    }
+
+                    Button {
+                        player.startSupermixRadio()
+                        dismiss()
+                    } label: {
+                        Label("My Supermix (Personalized)", systemImage: "wand.and.stars")
+                    }
+
+                    Button {
+                        player.startChartsRadio(countryCode: "ID", label: "Top 100 ID", shuffle: true)
+                        dismiss()
+                    } label: {
+                        Label("Top 100 Indonesia (Roulette)", systemImage: "chart.line.uptrend.xyaxis")
+                    }
+
+                    Button {
+                        player.startChartsRadio(countryCode: "ZZ", label: "Top 100 Global", shuffle: true)
+                        dismiss()
+                    } label: {
+                        Label("Top 100 Global (Roulette)", systemImage: "globe")
+                    }
+                }
+            }
+            .navigationTitle("Radio & Shuffle")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func icon(for mode: ShuffleMode) -> String {
+        switch mode {
+        case .off: return "arrow.right"
+        case .smartSpread: return "shuffle"
+        case .roulette: return "dice.fill"
+        }
+    }
+
+    private func color(for mode: ShuffleMode) -> Color {
+        switch mode {
+        case .off: return .secondary
+        case .smartSpread: return .blue
+        case .roulette: return .orange
+        }
+    }
+
+    private func description(for mode: ShuffleMode) -> String {
+        switch mode {
+        case .off: return "Play songs in order."
+        case .smartSpread: return "Shuffles once, spreading artists apart evenly."
+        case .roulette: return "Picks a random unplayed song on every Next."
+        }
     }
 }

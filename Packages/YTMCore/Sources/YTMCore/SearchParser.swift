@@ -11,14 +11,38 @@ public struct SearchPage: Equatable, Sendable {
     }
 }
 
+/// A radio tuner filter chip returned inside `/next` (`subHeaderChipCloud`), such as
+/// *All*, *Familiar*, *Popular*, *Discover*, *Deep cuts*, *Chill*, or *Upbeat*.
+public struct RadioChip: Identifiable, Hashable, Sendable {
+    public var id: String { "\(title):\(params ?? playlistId ?? "default")" }
+    public let title: String
+    public let params: String?
+    public let playlistId: String?
+    public let isSelected: Bool
+
+    public init(
+        title: String,
+        params: String? = nil,
+        playlistId: String? = nil,
+        isSelected: Bool = false
+    ) {
+        self.title = title
+        self.params = params
+        self.playlistId = playlistId
+        self.isSelected = isSelected
+    }
+}
+
 /// A single page of YouTube Music `/next` radio (`playlistPanelRenderer`) results.
 public struct RadioPage: Equatable, Sendable {
     public let tracks: [Track]
     public let continuation: String?
+    public let chips: [RadioChip]
 
-    public init(tracks: [Track], continuation: String? = nil) {
+    public init(tracks: [Track], continuation: String? = nil, chips: [RadioChip] = []) {
         self.tracks = tracks
         self.continuation = continuation
+        self.chips = chips
     }
 }
 
@@ -42,9 +66,10 @@ public enum SearchParser {
         parseRadioPage(from: json).tracks
     }
 
-    /// Parses a `/next` radio initial or continuation payload into `(tracks, nextContinuation)`.
+    /// Parses a `/next` radio initial or continuation payload into `(tracks, nextContinuation, chips)`.
     public static func parseRadioPage(from json: [String: Any]) -> RadioPage {
         let panel: [String: Any]?
+        var chips: [RadioChip] = []
         if let contents = json["contents"] as? [String: Any],
            let watchNext = contents["singleColumnMusicWatchNextResultsRenderer"] as? [String: Any],
            let tabbed = watchNext["tabbedRenderer"] as? [String: Any],
@@ -52,9 +77,10 @@ public enum SearchParser {
            let tabs = results["tabs"] as? [[String: Any]],
            let firstTab = tabs.first?["tabRenderer"] as? [String: Any],
            let tabContent = firstTab["content"] as? [String: Any],
-           let queueRenderer = tabContent["musicQueueRenderer"] as? [String: Any],
-           let queueContent = queueRenderer["content"] as? [String: Any] {
-            panel = queueContent["playlistPanelRenderer"] as? [String: Any]
+           let queueRenderer = tabContent["musicQueueRenderer"] as? [String: Any] {
+            chips = parseRadioChips(from: queueRenderer)
+            let queueContent = queueRenderer["content"] as? [String: Any]
+            panel = queueContent?["playlistPanelRenderer"] as? [String: Any]
         } else if let contContents = json["continuationContents"] as? [String: Any] {
             panel = contContents["playlistPanelContinuation"] as? [String: Any]
         } else {
@@ -62,7 +88,7 @@ public enum SearchParser {
         }
 
         guard let panel else {
-            return RadioPage(tracks: [], continuation: nil)
+            return RadioPage(tracks: [], continuation: nil, chips: chips)
         }
 
         let items = panel["contents"] as? [[String: Any]] ?? []
@@ -93,7 +119,45 @@ public enum SearchParser {
             return nil
         }.first
 
-        return RadioPage(tracks: filtered.map(\.track), continuation: nextToken)
+        return RadioPage(tracks: filtered.map(\.track), continuation: nextToken, chips: chips)
+    }
+
+    private static func parseRadioChips(from queueRenderer: [String: Any]) -> [RadioChip] {
+        guard let subHeader = queueRenderer["subHeaderChipCloud"] as? [String: Any],
+              let cloud = subHeader["chipCloudRenderer"] as? [String: Any],
+              let rawChips = cloud["chips"] as? [[String: Any]]
+        else {
+            return []
+        }
+
+        return rawChips.compactMap { entry in
+            guard let chip = entry["chipCloudChipRenderer"] as? [String: Any] else { return nil }
+            let runs = (chip["text"] as? [String: Any])?["runs"] as? [[String: Any]] ?? []
+            let title = joinText(runs)
+            guard !title.isEmpty else { return nil }
+            let isSelected = chip["isSelected"] as? Bool ?? false
+
+            let nav = chip["navigationEndpoint"] as? [String: Any]
+            let queueCmd = nav?["queueUpdateCommand"] as? [String: Any]
+            let fetchCmd = queueCmd?["fetchContentsCommand"] as? [String: Any]
+            let watch = (nav?["watchEndpoint"] as? [String: Any])
+                ?? (fetchCmd?["watchEndpoint"] as? [String: Any])
+                ?? (nav?["watchPlaylistEndpoint"] as? [String: Any])
+                ?? (fetchCmd?["watchPlaylistEndpoint"] as? [String: Any])
+            let browse = nav?["browseEndpoint"] as? [String: Any]
+
+            let params = (watch?["params"] as? String)
+                ?? (browse?["params"] as? String)
+                ?? (queueCmd?["params"] as? String)
+            let playlistId = watch?["playlistId"] as? String
+
+            return RadioChip(
+                title: title,
+                params: params,
+                playlistId: playlistId,
+                isSelected: isSelected
+            )
+        }
     }
 
     private static func parsePanelVideoRenderer(_ renderer: [String: Any]) -> Track? {
